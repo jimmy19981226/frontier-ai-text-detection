@@ -24,6 +24,10 @@ SKIP_TITLE = re.compile(
     r"|\(disambiguation\)", re.IGNORECASE)
 DISAMBIG = re.compile(r"\b(may refer to|may also refer to|can refer to|refers to:)", re.IGNORECASE)
 SENTENCE_END = (".", "!", "?", '"', "'", ")", ":", ";")
+# Wiki markup that survived the dump's conversion to plain text: <ref> tags, templates, links
+LEFTOVER_MARKUP = re.compile(r"</?ref\b|<[a-zA-Z/][^>]*>|\{\{|\}\}|\[\[|\]\]|\|")
+# A finished intro ends with . ! or ?, optionally followed by closing quotes or brackets
+FINISHED = re.compile(r"[.!?][\"'”’)\]]*$")
 
 
 def is_heading(block):
@@ -33,7 +37,8 @@ def is_heading(block):
 
 
 def clean(text):
-    text = re.sub(r"\(\s*[;,]\s*", "(", text)        # "(; born 1990)" -> "(born 1990)"
+    text = re.sub(r"\(\s*(?:[;,]\s*)+", "(", text)   # "(; , born 1990)" -> "(born 1990)"
+    text = re.sub(r"(?:\s*[;,])+\s*\)", ")", text)   # "(born 1990; )" -> "(born 1990)"
     text = re.sub(r"\(\s*\)", "", text)               # empty brackets left by removed markup
     text = re.sub(r"[ \t]+", " ", text)                # repeated spaces
     text = re.sub(r" +([,.;:!?])", r"\1", text)        # space before punctuation
@@ -104,6 +109,10 @@ def main():
             dropped["no_clean_intro"] += 1; continue
         if DISAMBIG.search(intro):
             dropped["disambiguation_page"] += 1; continue
+        if LEFTOVER_MARKUP.search(intro):
+            dropped["leftover_markup"] += 1; continue
+        if not FINISHED.search(intro):
+            dropped["unfinished_intro"] += 1; continue
         n_words = len(intro.split())
         if not (args.min_words <= n_words <= args.max_words):
             dropped["length"] += 1; continue
