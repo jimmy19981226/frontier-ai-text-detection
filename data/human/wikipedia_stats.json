@@ -1,0 +1,30 @@
+{
+  "source": "English Wikipedia dump 2020-05-01 (Hugging Face wikipedia 20200501.en, via SamuelYang/wikipedia_20200501.en)",
+  "created": "2026-11-28 13:51",
+  "settings": {
+    "input": "data/raw/wikipedia/wikipedia-train.arrow",
+    "out": "data/human/wikipedia.jsonl",
+    "n": 5000,
+    "seed": 42,
+    "min_words": 100,
+    "max_words": 300,
+    "exclude_titles": "data/human/arxiv.jsonl"
+  },
+  "articles_in_dump": 6078422,
+  "articles_examined": 52569,
+  "dropped": {
+    "no_clean_intro": 29414,
+    "length": 16688,
+    "list_or_disambiguation_title": 1387,
+    "disambiguation_page": 72,
+    "non_english": 8
+  },
+  "pass_rate": 0.0951,
+  "estimated_eligible_in_dump": 578137,
+  "selected_total": 5000,
+  "words": {
+    "min": 100,
+    "max": 300,
+    "mean": 162.3
+  }
+}
