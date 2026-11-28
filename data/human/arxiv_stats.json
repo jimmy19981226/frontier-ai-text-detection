@@ -1,0 +1,50 @@
+{
+  "source": "librarian-bots/arxiv-metadata-snapshot (mirror of Cornell arXiv metadata on Kaggle)",
+  "created": "2026-11-28 13:12",
+  "settings": {
+    "input_glob": "data/raw/arxiv/data/*.parquet",
+    "out": "data/human/arxiv.jsonl",
+    "n": 5000,
+    "seed": 42,
+    "min_words": 100,
+    "max_words": 300,
+    "cutoff": "2020-01-01",
+    "no_update_filter": false
+  },
+  "papers_scanned": 3224635,
+  "dropped": {
+    "updated_after_cutoff": 131280,
+    "posted_after_cutoff": 1584598,
+    "withdrawn": 6632,
+    "length": 552500,
+    "bad_title": 3953,
+    "duplicate_title": 1317
+  },
+  "eligible_per_group": {
+    "physics": 641785,
+    "cs": 150837,
+    "math": 108812,
+    "stat": 18283,
+    "q-bio": 14355,
+    "eess": 5566,
+    "econ": 535,
+    "q-fin": 4182
+  },
+  "eligible_total": 944355,
+  "selected_per_group": {
+    "cs": 638,
+    "math": 638,
+    "physics": 638,
+    "stat": 638,
+    "q-bio": 638,
+    "q-fin": 638,
+    "eess": 637,
+    "econ": 535
+  },
+  "selected_total": 5000,
+  "words": {
+    "min": 100,
+    "max": 300,
+    "mean": 166.6
+  }
+}
