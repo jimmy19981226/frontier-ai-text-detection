@@ -220,3 +220,36 @@ subset, add `--split test`.
 The model-specific loading and output handling follow the
 [Gemma model card](https://huggingface.co/google/gemma-4-31B-it) and
 [gpt-oss model card](https://huggingface.co/openai/gpt-oss-120b).
+
+## Load the Qwen3 detector
+
+`src/models/qwen3.py` loads a pretrained Qwen3 decoder with a new two-class
+classification head. Supported sizes are `1.7B`, `8B`, `14B`, and `32B`;
+labels are **0 = human** and **1 = AI**.
+
+Download the selected checkpoint from a network-enabled node first:
+
+```bash
+conda activate cs674-gen
+hf download Qwen/Qwen3-1.7B
+```
+
+Then import the loader from the project root:
+
+```python
+from src.models.qwen3 import load_qwen3
+
+model, tokenizer = load_qwen3(size="1.7B")
+```
+
+The loader defaults to local files only and BF16 weights on CPU. Change `size`
+to select another checkpoint; use `revision="COMMIT_HASH"` to pin its version.
+Tokenize passage text directly, without a chat template, title, or metadata.
+The model produces two logits per passage. Its newly initialized classifier
+must be trained before predictions are meaningful; the initial missing-head
+weight warning is expected.
+
+This step only loads the model and tokenizer. Quantization, adapters, backbone
+freezing, GPU placement, and training will be added separately. No dataset or
+generation job is started by the loader. Model and tokenizer behavior follow
+the [Transformers Qwen3 documentation](https://huggingface.co/docs/transformers/en/model_doc/qwen3#transformers.Qwen3ForSequenceClassification).
