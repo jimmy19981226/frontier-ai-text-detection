@@ -112,11 +112,17 @@ def show_result(result, completed, total, session_count, session_total, elapsed,
 
 def make_prompt(record, min_words, max_words):
     if record["source"] == "arxiv":
-        task = "Write an arXiv-style research paper abstract for a paper titled"
+        task = f'Write an arXiv-style research paper abstract for a paper titled {json.dumps(record["title"], ensure_ascii=False)}. '
     else:
-        task = "Write the introduction of an English Wikipedia article titled"
+        task = (
+            "Write the introduction of an English Wikipedia article.\n"
+            f'Title: {json.dumps(record["title"], ensure_ascii=False)}\n'
+            f'Subject: {record["subject"]}\n'
+            "Describe this specific subject. Use the subject hint only as context, "
+            "and write the introduction in your own words.\n"
+        )
     return (
-        f'{task} {json.dumps(record["title"], ensure_ascii=False)}. '
+        task +
         f"Write {min_words}–{max_words} words in English. "
         "Return only the finished prose, without a title, heading, markdown, "
         "conversational preamble, or explanation of your writing process."
@@ -148,6 +154,44 @@ def load_records(path):
     return records
 
 
+def attach_subjects(path, selected):
+    """Attach source-verified Wikipedia hints and fingerprint the frozen manifest."""
+    wiki = [r for r in selected if r["source"] == "wikipedia"]
+    if not wiki:
+        return None
+    if not path.is_file():
+        raise ValueError(f"Missing {path}. First run: python src/data/prepare_subject_hints.py")
+    contents = path.read_bytes()
+    hints = {}
+    for line_no, line in enumerate(contents.splitlines(), 1):
+        if not line.strip():
+            continue
+        hint = json.loads(line)
+        if not isinstance(hint.get("id"), str) or not hint["id"]:
+            raise ValueError(f"{path}:{line_no}: missing ID")
+        if hint["id"] in hints:
+            raise ValueError(f"{path}:{line_no}: duplicate hint ID")
+        if not isinstance(hint.get("subject"), str) or not hint["subject"].strip():
+            raise ValueError(f"{path}:{line_no}: missing subject")
+        flags = hint.get("review_flags", [])
+        if not isinstance(flags, list) or not all(isinstance(flag, str) for flag in flags):
+            raise ValueError(f"{path}:{line_no}: invalid review_flags")
+        if not isinstance(hint.get("reviewed", False), bool):
+            raise ValueError(f"{path}:{line_no}: invalid reviewed field")
+        hints[hint["id"]] = hint
+    for rec in wiki:
+        hint = hints.get(rec["id"])
+        if hint is None:
+            raise ValueError(f"{path}: no subject for {rec['id']} ({rec['title']})")
+        expected = hashlib.sha256(rec["text"].encode("utf-8")).hexdigest()
+        if hint.get("title") != rec["title"] or hint.get("source_text_sha256") != expected:
+            raise ValueError(f"{path}: subject source changed for {rec['id']}; review/rebuild hints")
+        rec["subject"] = hint["subject"].strip()
+        rec["subject_review_flags"] = hint.get("review_flags", [])
+        rec["subject_reviewed"] = hint.get("reviewed", False)
+    return hashlib.sha256(contents).hexdigest()
+
+
 def record_seed(seed, record_id):
     """Stable per-title sampling seed, independent of resume position."""
     digest = hashlib.sha256(f"{seed}:{record_id}".encode()).digest()
@@ -158,11 +202,15 @@ def extract_final(raw, model):
     """Remove reasoning envelopes before removing any special tokens."""
     text = raw
     if model == "gpt-oss":
-        marker = "<|meta_sep|>final<|im_sep|>"
-        if marker in text:
-            text = text.rsplit(marker, 1)[1]
-        elif text.startswith("final<|im_sep|>"):
-            text = text[len("final<|im_sep|>"):]
+        # Tokenizer versions decode Harmony headers using either naming scheme.
+        markers = list(re.finditer(
+            r"<\|(?:meta_sep|channel)\|>final<\|(?:im_sep|message)\|>", text
+        ))
+        short_header = re.match(r"final<\|(?:im_sep|message)\|>", text)
+        if markers:
+            text = text[markers[-1].end():]
+        elif short_header:
+            text = text[short_header.end():]
         else:
             # A token limit may have stopped the model inside its analysis.
             return ""
@@ -176,7 +224,8 @@ def extract_final(raw, model):
     # Strip turn terminators, leaving the prose itself for the later cleaning step.
     text = re.split(
         r"<\|im_end\|>|<\|im_start\|>|<\|fim_suffix\|>|<\|eot_id\|>"
-        r"|<\|endoftext\|>|<\|end\|>|<end_of_turn>|<eos>", text, maxsplit=1
+        r"|<\|endoftext\|>|<\|end\|>|<\|finish\|>|<\|return\|>|<\|start\|>"
+        r"|<end_of_turn>|<turn\|>|<\|turn>|<eos>", text, maxsplit=1
     )[0]
     return text.strip()
 
@@ -233,6 +282,16 @@ class Generator:
         if not torch.cuda.is_available():
             raise RuntimeError("No CUDA GPU available. Run generation inside a GPU allocation.")
         load_args = {"revision": args.revision, "device_map": "auto", "dtype": args.dtype}
+        if args.model == "gpt-oss":
+            # Leave headroom for dequantization buffers, dispatch hooks and KV
+            # cache. The offline BF16 fallback must not pack an 80-GB GPU full.
+            load_args["device_map"] = "balanced"
+            load_args["max_memory"] = {
+                i: int(torch.cuda.get_device_properties(i).total_memory * 0.85)
+                for i in range(torch.cuda.device_count())
+            }
+            budgets = ", ".join(f"GPU {i}: {n / 2**30:.1f} GiB" for i, n in load_args["max_memory"].items())
+            print(f"gpt-oss weight placement budgets: {budgets}", flush=True)
         if args.model == "gemma":
             from transformers import AutoModelForMultimodalLM, AutoProcessor
             self.processor = AutoProcessor.from_pretrained(args.model_id, revision=args.revision)
@@ -281,6 +340,7 @@ def parse_args():
     ap.add_argument("--revision", default="main", help="HF revision; use a commit hash to pin weights")
     ap.add_argument("--input", type=Path, default=Path("data/processed/human_split.jsonl"))
     ap.add_argument("--out", type=Path, help="Default: data/generated/MODEL/texts.jsonl")
+    ap.add_argument("--subject-hints", type=Path, default=Path("data/processed/wikipedia_subjects.jsonl"))
     ap.add_argument("--source", choices=["arxiv", "wikipedia"])
     ap.add_argument("--split", choices=["train", "val", "test"])
     ap.add_argument("--limit", type=int, help="Select this many shuffled titles BEFORE skipping completed IDs")
@@ -314,6 +374,14 @@ def parse_args():
 def main():
     args = parse_args()
     records = load_records(args.input)
+    selected = [r for r in records if (not args.source or r["source"] == args.source)
+                and (not args.split or r["split"] == args.split)]
+    random.Random(args.seed).shuffle(selected)
+    if args.limit is not None:
+        selected = selected[:args.limit]
+    # Freeze hints for the full input, so changing --limit or --source cannot
+    # silently change prompt settings when extending/resuming a pilot.
+    hints_hash = attach_subjects(args.subject_hints, records)
     config = {
         "model": args.model, "model_id": args.model_id, "revision": args.revision,
         "prompt_version": PROMPT_VERSION, "seed": args.seed, "dtype": args.dtype,
@@ -321,13 +389,9 @@ def main():
         "repetition_penalty": 1.0, "max_new_tokens": args.max_new_tokens,
         "min_words": args.min_words, "max_words": args.max_words,
         "reasoning": "low" if args.model == "gpt-oss" else "disabled_or_not_requested",
+        "subject_hints_sha256": hints_hash,
     }
     done = completed_records(args.out, config, records)
-    selected = [r for r in records if (not args.source or r["source"] == args.source)
-                and (not args.split or r["split"] == args.split)]
-    random.Random(args.seed).shuffle(selected)
-    if args.limit is not None:
-        selected = selected[:args.limit]
     pending = [r for r in selected if r["id"] not in done]
     already_saved = len(selected) - len(pending)
     panel("AI TEXT GENERATION" + (" | DRY RUN" if args.dry_run else ""), [
@@ -336,6 +400,10 @@ def main():
         f"Selected: {len(selected):,} | already saved: {already_saved:,} | pending: {len(pending):,}",
         f"Sampling: temperature={args.temperature}, top_p={args.top_p}, seed={args.seed}",
         f"Target: {args.min_words}-{args.max_words} words | token budget: {args.max_new_tokens:,}",
+        f"Prompt version: {PROMPT_VERSION} | Wikipedia hints: {args.subject_hints if hints_hash else 'not needed'}",
+        f"Selected hints needing review: {sum(bool(r.get('subject_review_flags')) for r in selected):,}",
+        f"Selected hints reviewed: {sum(r.get('subject_reviewed', False) for r in selected):,} / "
+        f"{sum(r['source'] == 'wikipedia' for r in selected):,} Wikipedia titles",
     ])
     if args.model == "gpt-oss":
         print("HELD-OUT GENERATOR: use only test-title outputs for evaluation; never train on these texts.", flush=True)
@@ -369,6 +437,7 @@ def main():
         for i, r in enumerate(pending, 1):
             panel(f"GENERATING | {i:,}/{len(pending):,} this run", [
                 f"Title: {r['title']}",
+                f"Subject: {r.get('subject', '(arXiv: title only)')}",
                 f"ID: {r['id']} | source: {r['source']} | split: {r['split']}",
             ])
             prompt = make_prompt(r, args.min_words, args.max_words)
@@ -387,6 +456,8 @@ def main():
             result = {
                 "id": f"{r['id']}--{args.model}", "human_id": r["id"],
                 "title": r["title"], "source": r["source"], "split": r["split"],
+                "subject": r.get("subject"), "subject_review_flags": r.get("subject_review_flags", []),
+                "subject_reviewed": r.get("subject_reviewed"),
                 "generator": args.model, "generator_role": "unseen" if args.model == "gpt-oss" else "seen",
                 "label": "ai", "text": text, "raw_text": raw, "n_words": n_words,
                 "n_generated_tokens": n_tokens, "quality_flags": flags,
