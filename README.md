@@ -249,7 +249,8 @@ The model produces two logits per passage. Its newly initialized classifier
 must be trained before predictions are meaningful; the initial missing-head
 weight warning is expected.
 
-This step only loads the model and tokenizer. Quantization, adapters, backbone
-freezing, GPU placement, and training will be added separately. No dataset or
-generation job is started by the loader. Model and tokenizer behavior follow
+For BF16 LoRA, install `peft` and call `load_qwen3(size="1.7B", use_lora=True)`.
+This freezes the backbone and trains the query and value projection adapters
+and the classification head when you run training. The caller handles GPU
+placement and the training loop. Model and tokenizer behavior follow
 the [Transformers Qwen3 documentation](https://huggingface.co/docs/transformers/en/model_doc/qwen3#transformers.Qwen3ForSequenceClassification).

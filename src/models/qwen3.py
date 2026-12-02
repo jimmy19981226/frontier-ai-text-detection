@@ -14,7 +14,8 @@ LABEL2ID = {label: index for index, label in ID2LABEL.items()}
 
 
 def load_qwen3(
-    size="1.7B", *, revision=None, local_files_only=True, dtype="bfloat16", seed=42
+    size="1.7B", *, revision=None, local_files_only=True, dtype="bfloat16", seed=42,
+    use_lora=False,
 ):
     """Return (model, tokenizer) for passage classification.
 
@@ -27,12 +28,16 @@ def load_qwen3(
     revision can pin a Hugging Face commit. BF16 is the default weight dtype;
     dtype="float32" is useful for small CPU checks.
 
-    The model initially loads on CPU. Device placement, backbone freezing,
-    quantization, adapters, and the training loop are configured separately.
+    Set use_lora=True to freeze the backbone and train LoRA adapters plus
+    the classification head. This requires the peft package. The model
+    initially loads on CPU; the caller handles device placement and training.
     Pass only passage text to the tokenizer, without a chat template.
     """
     if size not in MODELS:
         raise ValueError(f"Unknown Qwen3 size {size!r}; choose from {', '.join(MODELS)}")
+
+    if use_lora:
+        from peft import LoraConfig, TaskType, get_peft_model
 
     model_id = MODELS[size]
     load_args = {"revision": revision, "local_files_only": local_files_only}
@@ -57,4 +62,13 @@ def load_qwen3(
         dtype=dtype,
         **load_args,
     )
+    if use_lora:
+        adapter_config = LoraConfig(
+            task_type=TaskType.SEQ_CLS,
+            r=8,
+            lora_alpha=16,
+            target_modules=["q_proj", "v_proj"],
+            modules_to_save=["score"],
+        )
+        model = get_peft_model(model, adapter_config)
     return model, tokenizer
