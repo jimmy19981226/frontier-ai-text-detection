@@ -77,8 +77,15 @@ def metrics(prediction):
     tp = np.sum((predicted == 1) & (actual == 1))
     fp = np.sum((predicted == 1) & (actual == 0))
     fn = np.sum((predicted == 0) & (actual == 1))
-    return {"accuracy": float(np.mean(predicted == actual)), "f1": float(2*tp / (2*tp + fp + fn)),
-            "human_fpr": float(fp / np.sum(actual == 0))}
+    tn = np.sum((predicted == 0) & (actual == 0))
+    ai_f1 = 2 * tp / (2 * tp + fp + fn)
+    human_f1 = 2 * tn / (2 * tn + fp + fn)
+    return {
+        "accuracy": float(np.mean(predicted == actual)),
+        "f1": float(ai_f1),
+        "macro_f1": float((ai_f1 + human_f1) / 2),
+        "human_fpr": float(fp / (fp + tn)),
+    }
 
 
 class Progress(TrainerCallback):
@@ -87,14 +94,15 @@ class Progress(TrainerCallback):
             return
         step = f"epoch {state.epoch or 0:.2f} | step {state.global_step:,}/{state.max_steps:,}"
         if "eval_loss" in logs:
-            print(f"VALIDATION | {step} | loss {logs['eval_loss']:.4f} | AI F1 {logs['eval_f1']:.4f} "
+            print(f"VALIDATION | {step} | loss {logs['eval_loss']:.4f} "
+                  f"| macro-F1 {logs['eval_macro_f1']:.4f} | AI F1 {logs['eval_f1']:.4f} "
                   f"| accuracy {logs['eval_accuracy']:.1%} | human FPR {logs['eval_human_fpr']:.1%}", flush=True)
         elif "loss" in logs:
             print(f"TRAIN | {step} | loss {logs['loss']:.4f} | LR {logs['learning_rate']:.2e}", flush=True)
 
     def on_save(self, args, state, control, **kwargs):
         if state.is_world_process_zero:
-            print(f"SAVED | {args.output_dir}/checkpoint-{state.global_step} | best validation F1 {state.best_metric}", flush=True)
+            print(f"SAVED | {args.output_dir}/checkpoint-{state.global_step} | best validation macro-F1 {state.best_metric}", flush=True)
 
 
 def main():
@@ -147,7 +155,8 @@ def main():
     model.print_trainable_parameters()
     settings = {k: v for k, v in vars(args).items()
                 if k not in ("train", "val", "out", "resume", "log_steps", "tensorboard")}
-    settings.update(train_sha256=train_hash, val_sha256=val_hash, model_commit=revision)
+    settings.update(train_sha256=train_hash, val_sha256=val_hash, model_commit=revision,
+                    metric_for_best_model="macro_f1")
     if args.resume and settings != json.loads(manifest.read_text()):
         parser.error("data or training settings changed since checkpoint")
     args.out.mkdir(parents=True, exist_ok=True)
@@ -161,7 +170,7 @@ def main():
         logging_first_step=True, disable_tqdm=True,
         report_to="tensorboard" if args.tensorboard else "none",
         eval_strategy="epoch", save_strategy="epoch", save_total_limit=2,
-        load_best_model_at_end=True, metric_for_best_model="f1", greater_is_better=True,
+        load_best_model_at_end=True, metric_for_best_model=settings["metric_for_best_model"], greater_is_better=True,
         label_names=["labels"],
     )
     trainer = Trainer(model=model, args=training, processing_class=tokenizer,
@@ -176,7 +185,7 @@ def main():
     print(f"Starting training | resume checkpoint {checkpoint or 'none'}", flush=True)
     trainer.train(resume_from_checkpoint=checkpoint)
     trainer.save_model(str(args.out / "best"))
-    print(f"DONE | best validation AI F1 {trainer.state.best_metric:.4f} | {args.out / 'best'}", flush=True)
+    print(f"DONE | best validation macro-F1 {trainer.state.best_metric:.4f} | {args.out / 'best'}", flush=True)
 
 
 if __name__ == "__main__":

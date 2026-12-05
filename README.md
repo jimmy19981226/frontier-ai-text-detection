@@ -274,8 +274,8 @@ python -u -m src.train_qwen3 --size 1.7B \
 The pilot defaults use unweighted cross-entropy, three epochs, a microbatch
 of two, eight accumulation steps, and a 512-token limit. Use `--help` for
 overrides. Set `--log-steps 1` to print every optimizer step. Validation runs
-after each epoch and reports loss, accuracy, AI-class F1, and the fraction
-of human passages labeled AI. The highest validation F1 selects the adapter
+after each epoch and reports loss, accuracy, macro-F1, AI-class F1, and the fraction
+of human passages labeled AI. The highest validation macro-F1 selects the adapter
 and classifier exported to `best/`. To resume from the last epoch checkpoint,
 repeat the command with the same input files and settings and add `--resume`.
 
