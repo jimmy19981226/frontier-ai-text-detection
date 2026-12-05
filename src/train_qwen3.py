@@ -18,7 +18,7 @@ from transformers.trainer_utils import get_last_checkpoint
 from src.models.qwen3 import MODELS, load_qwen3
 
 
-def read_split(path, split):
+def read_split(path, split, *, unseen=False):
     passages, labels, titles, examples = [], [], set(), set()
     digest = hashlib.sha256()
     with path.open("rb") as source:
@@ -35,8 +35,10 @@ def read_split(path, split):
             if not all(isinstance(s, str) and s.strip() for s in (title, passage)):
                 raise ValueError(f"{where}: missing title or passage")
             generator = row.get("generator")
-            allowed = ("llama", "gemma", "olmo", "phi") if label else (None, "human")
-            if generator not in allowed or row.get("generator_role") == "unseen":
+            allowed = ("gpt-oss",) if unseen else ("llama", "gemma", "olmo", "phi")
+            if label == 0:
+                allowed = (None, "human")
+            if generator not in allowed or (row.get("generator_role") == "unseen" and not unseen):
                 raise ValueError(f"{where}: unexpected generator {generator!r} for label {label}")
             title = title.strip().casefold()
             key = (title, label, generator)
