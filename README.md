@@ -254,3 +254,48 @@ This freezes the backbone and trains the query and value projection adapters
 and the classification head when you run training. The caller handles GPU
 placement and the training loop. Model and tokenizer behavior follow
 the [Transformers Qwen3 documentation](https://huggingface.co/docs/transformers/en/model_doc/qwen3#transformers.Qwen3ForSequenceClassification).
+
+## Train the detector
+
+Run the trainer from the project root in `cs674-gen` on a single allocated
+BF16-capable GPU. Cache the selected Qwen3 checkpoint on the login node first.
+Supply two cleaned JSONL files, one for each split. Each record needs `text`,
+`title`, `split` (`train` or `val`), and integer `label` (0 human, 1 AI).
+AI records also need `generator` set to `phi`, `llama`, `gemma`, or `olmo`.
+Only passage text goes to the tokenizer. Titles and generator names guard
+against split leakage and accidental inclusion of the held-out generator.
+
+```bash
+python -u -m src.train_qwen3 --size 1.7B \
+  --train path/to/cleaned/train.jsonl --val path/to/cleaned/val.jsonl \
+  --out checkpoints/qwen3-1.7b-lora
+```
+
+The pilot defaults use unweighted cross-entropy, three epochs, a microbatch
+of two, eight accumulation steps, and a 512-token limit. Use `--help` for
+overrides. Set `--log-steps 1` to print every optimizer step. Validation runs
+after each epoch and reports loss, accuracy, AI-class F1, and the fraction
+of human passages labeled AI. The highest validation F1 selects the adapter
+and classifier exported to `best/`. To resume from the last epoch checkpoint,
+repeat the command with the same input files and settings and add `--resume`.
+
+For live loss curves in a browser, install `tensorboard` in `cs674-gen` on
+the login node and add `--tensorboard` to the training command. TensorBoard
+reads event files from the training output directory. Training loss updates
+at each logging step, and validation loss updates after each epoch.
+
+Open an SSH session that forwards port 6006 from your computer:
+
+```bash
+ssh -L 6006:127.0.0.1:6006 chen1226@ssh.rc.byu.edu
+```
+
+Inside that session, start TensorBoard from the project root:
+
+```bash
+conda activate cs674-gen
+tensorboard --logdir checkpoints/qwen3-1.7b-lora --host 127.0.0.1 --port 6006
+```
+
+Open http://localhost:6006/ on your computer and select `train/loss` or
+`eval/loss` under Scalars.
