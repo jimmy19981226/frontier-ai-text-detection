@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from time import perf_counter
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
@@ -14,7 +15,7 @@ from safetensors import safe_open
 from transformers import AutoTokenizer, DataCollatorWithPadding, EvalPrediction
 
 from src.models.qwen3 import MODELS, load_qwen3
-from src.train_qwen3 import classification_loss, metrics, read_split, tokenize
+from src.train_qwen3 import ai_generators, classification_loss, metrics, read_split, tokenize
 
 
 def load_checkpoint(checkpoint, settings, device):
@@ -52,9 +53,33 @@ def evaluate(model, tokenizer, passages, labels, max_length, batch_size, device)
             logits.append(outputs.logits.float().cpu().numpy())
             done = start + len(targets)
             if (start // batch_size + 1) % 100 == 0 or done == len(rows):
-                print(f"EVALUATION | {done:,}/{len(rows):,} passages", flush=True)
-    scores = metrics(EvalPrediction(predictions=np.concatenate(logits), label_ids=np.asarray(labels)))
-    return {"loss": loss_sum, **scores}
+                print(f"PROGRESS | {done:,}/{len(rows):,} passages | {done / len(rows):.1%}", flush=True)
+    predictions = np.concatenate(logits)
+    actual = np.asarray(labels)
+    scores = metrics(EvalPrediction(predictions=predictions, label_ids=actual))
+    # Rows are true classes and columns are predicted classes (human=0, AI=1).
+    confusion = np.bincount(2 * actual + predictions.argmax(axis=1), minlength=4).reshape(2, 2)
+    return {"loss": loss_sum, **scores}, confusion
+
+
+def print_results(split, scores, confusion, elapsed):
+    human_correct, human_flagged = confusion[0]
+    ai_missed, ai_detected = confusion[1]
+    total = int(confusion.sum())
+
+    print(f"\nRESULT | {split} | {total:,} passages")
+    print("-" * 51)
+    print(f"{'Actual label':<19} {'Predicted human':>15} {'Predicted AI':>15}")
+    print(f"{'Human':<19} {human_correct:>15,} {human_flagged:>15,}")
+    print(f"{'AI':<19} {ai_missed:>15,} {ai_detected:>15,}")
+    print("-" * 51)
+    print(f"{'Macro-F1':<26} {scores['macro_f1']:.4f}")
+    print(f"{'AI-class F1':<26} {scores['f1']:.4f}")
+    print(f"{'Accuracy':<26} {scores['accuracy']:.2%}")
+    print(f"{'Human false-positive rate':<26} {scores['human_fpr']:.2%}")
+    print(f"{'AI recall':<26} {ai_detected / (ai_detected + ai_missed):.2%}")
+    print(f"{'Cross-entropy loss':<26} {scores['loss']:.6g}")
+    print(f"{'Scoring time':<26} {elapsed:,.1f}s ({total / elapsed:,.1f} passages/s)", flush=True)
 
 
 def main():
@@ -77,14 +102,20 @@ def main():
         settings = json.loads(manifest.read_text())
         split = "val" if args.split == "val" else "test"
         passages, labels, _, _ = read_split(args.data, split, unseen=args.split == "test_unseen")
-        print(f"Loading {args.checkpoint} | {args.split} | {device}", flush=True)
+        device_name = torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU"
+        split_name = f"test_unseen ({ai_generators(args.data)})" if args.split == "test_unseen" else args.split
+        print(f"\nQWEN3-{settings['size']} EVALUATION | {split_name}")
+        print(f"  Dataset      {args.data} | {labels.count(0):,} human / {labels.count(1):,} AI")
+        print(f"  Checkpoint   {args.checkpoint}")
+        print(f"  Revision     {settings['model_commit'] or 'local checkpoint'}")
+        print(f"  Device       {device_name} | batch {args.batch_size} | max {settings['max_length']} tokens")
+        print("  Loading model and tokenizer...", flush=True)
         model, tokenizer = load_checkpoint(args.checkpoint, settings, device)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
-    scores = evaluate(model, tokenizer, passages, labels, settings["max_length"], args.batch_size, device)
-    print(f"RESULT | {args.split} | {len(labels):,} passages | loss {scores['loss']:.4f} "
-          f"| macro-F1 {scores['macro_f1']:.4f} | AI F1 {scores['f1']:.4f} "
-          f"| accuracy {scores['accuracy']:.1%} | human FPR {scores['human_fpr']:.1%}")
+    started = perf_counter()
+    scores, confusion = evaluate(model, tokenizer, passages, labels, settings["max_length"], args.batch_size, device)
+    print_results(split_name, scores, confusion, perf_counter() - started)
 
 
 if __name__ == "__main__":
