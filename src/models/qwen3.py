@@ -15,7 +15,7 @@ LABEL2ID = {label: index for index, label in ID2LABEL.items()}
 
 def load_qwen3(
     size="1.7B", *, revision=None, local_files_only=True, dtype="bfloat16", seed=42,
-    use_lora=False,
+    use_lora=False, use_dora=False,
 ):
     """Return (model, tokenizer) for passage classification.
 
@@ -31,11 +31,15 @@ def load_qwen3(
     Set use_lora=True to freeze the backbone and train LoRA adapters plus
     the classification head. This requires the peft package. The model
     initially loads on CPU; the caller handles device placement and training.
+    Set use_dora=True as well to train DoRA adapters (weight-decomposed LoRA)
+    with the same rank, alpha, and target modules.
     Pass only passage text to the tokenizer, without a chat template.
     """
     if size not in MODELS:
         raise ValueError(f"Unknown Qwen3 size {size!r}; choose from {', '.join(MODELS)}")
 
+    if use_dora and not use_lora:
+        raise ValueError("use_dora=True requires use_lora=True")
     if use_lora:
         from peft import LoraConfig, TaskType, get_peft_model
 
@@ -69,6 +73,7 @@ def load_qwen3(
             lora_alpha=16,
             target_modules=["q_proj", "v_proj"],
             modules_to_save=["score"],
+            use_dora=use_dora,
         )
         model = get_peft_model(model, adapter_config)
     return model, tokenizer

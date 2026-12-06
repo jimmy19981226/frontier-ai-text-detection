@@ -18,6 +18,22 @@ from transformers.trainer_utils import get_last_checkpoint
 from src.models.qwen3 import MODELS, load_qwen3
 
 
+UNSEEN_GENERATORS = ("gpt-oss", "claude")
+ADAPTER_NAMES = {"lora": "LoRA", "dora": "DoRA"}
+
+
+def ai_generators(path):
+    """Return the AI generator names in a JSONL file, e.g. 'gpt-oss'."""
+    names = set()
+    with Path(path).open() as source:
+        for line in source:
+            if line.strip():
+                row = json.loads(line)
+                if row.get("label") == 1:
+                    names.add(row.get("generator"))
+    return ", ".join(sorted(names))
+
+
 def read_split(path, split, *, unseen=False):
     passages, labels, titles, examples = [], [], set(), set()
     digest = hashlib.sha256()
@@ -35,7 +51,7 @@ def read_split(path, split, *, unseen=False):
             if not all(isinstance(s, str) and s.strip() for s in (title, passage)):
                 raise ValueError(f"{where}: missing title or passage")
             generator = row.get("generator")
-            allowed = ("gpt-oss",) if unseen else ("llama", "gemma", "olmo", "phi")
+            allowed = UNSEEN_GENERATORS if unseen else ("llama", "gemma", "olmo", "phi")
             if label == 0:
                 allowed = (None, "human")
             if generator not in allowed or (row.get("generator_role") == "unseen" and not unseen):
@@ -114,6 +130,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--size", choices=MODELS, default="1.7B")
     parser.add_argument("--revision")
+    parser.add_argument("--adapter", choices=("lora", "dora"), default="lora",
+                        help="Adapter type; DoRA uses the same rank, alpha, and target modules as LoRA")
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--accumulation", type=int, default=8)
@@ -146,20 +164,24 @@ def main():
     elif args.out.exists() and any(args.out.iterdir()):
         parser.error("choose an empty output directory or use --resume")
 
-    print(f"Loading Qwen3-{args.size} | BF16 LoRA | GPU {torch.cuda.get_device_name()} | "
+    print(f"Loading Qwen3-{args.size} | BF16 {ADAPTER_NAMES[args.adapter]} | GPU {torch.cuda.get_device_name()} | "
           f"effective batch {args.batch_size * args.accumulation} | output {args.out}", flush=True)
     model_id = MODELS[args.size]
     revision = args.revision
     if not Path(model_id).is_dir():
         snapshot = snapshot_download(model_id, revision=revision, local_files_only=True)
         revision = Path(snapshot).name
-    model, tokenizer = load_qwen3(args.size, revision=revision, seed=args.seed, use_lora=True)
+    model, tokenizer = load_qwen3(args.size, revision=revision, seed=args.seed, use_lora=True,
+                                 use_dora=args.adapter == "dora")
     model.print_trainable_parameters()
     settings = {k: v for k, v in vars(args).items()
                 if k not in ("train", "val", "out", "resume", "log_steps", "tensorboard")}
     settings.update(train_sha256=train_hash, val_sha256=val_hash, model_commit=revision,
                     metric_for_best_model="macro_f1")
-    if args.resume and settings != json.loads(manifest.read_text()):
+    saved = json.loads(manifest.read_text()) if args.resume else None
+    if saved is not None:
+        saved.setdefault("adapter", "lora")  # runs saved before --adapter existed used LoRA
+    if args.resume and settings != saved:
         parser.error("data or training settings changed since checkpoint")
     args.out.mkdir(parents=True, exist_ok=True)
     training = TrainingArguments(
