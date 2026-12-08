@@ -106,6 +106,20 @@ def metrics(prediction):
     }
 
 
+def auroc(scores, labels):
+    """Mann-Whitney AUROC with average ranks for ties; higher scores mean AI."""
+    scores, labels = np.asarray(scores, dtype=np.float64), np.asarray(labels)
+    order = np.argsort(scores, kind="mergesort")
+    ranks = np.empty(len(scores))
+    sorted_scores = scores[order]
+    edges = np.flatnonzero(np.diff(sorted_scores)) + 1
+    for lo, hi in zip(np.r_[0, edges], np.r_[edges, len(scores)]):
+        ranks[order[lo:hi]] = (lo + hi + 1) / 2
+    positives = labels == 1
+    n_pos, n_neg = positives.sum(), (~positives).sum()
+    return float((ranks[positives].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))
+
+
 class Progress(TrainerCallback):
     def on_log(self, args, state, control, logs=None, **kwargs):
         if not state.is_world_process_zero or not logs:
@@ -141,9 +155,14 @@ def main():
     parser.add_argument("--tensorboard", action="store_true", help="Record live metrics for TensorBoard")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--profile-steps", type=int, default=0,
+                        help="Run only N optimizer steps to measure peak GPU memory and speed; "
+                             "skips evaluation and saves nothing")
     args = parser.parse_args()
     if args.tensorboard and find_spec("tensorboard") is None:
         parser.error("--tensorboard requires TensorBoard. Run python -m pip install tensorboard on the login node.")
+    if args.profile_steps < 0 or (args.profile_steps and args.resume):
+        parser.error("--profile-steps must be positive and cannot be combined with --resume")
     if min(args.epochs, args.batch_size, args.accumulation, args.max_length, args.log_steps, args.lr) <= 0:
         parser.error("training sizes, intervals, and learning rate must be positive")
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
@@ -161,7 +180,7 @@ def main():
         checkpoint = get_last_checkpoint(str(args.out)) if args.out.is_dir() else None
         if not checkpoint or not manifest.is_file():
             parser.error("resume requires an existing run and checkpoint")
-    elif args.out.exists() and any(args.out.iterdir()):
+    elif not args.profile_steps and args.out.exists() and any(args.out.iterdir()):
         parser.error("choose an empty output directory or use --resume")
 
     print(f"Loading Qwen3-{args.size} | BF16 {ADAPTER_NAMES[args.adapter]} | GPU {torch.cuda.get_device_name()} | "
@@ -175,7 +194,7 @@ def main():
                                  use_dora=args.adapter == "dora")
     model.print_trainable_parameters()
     settings = {k: v for k, v in vars(args).items()
-                if k not in ("train", "val", "out", "resume", "log_steps", "tensorboard")}
+                if k not in ("train", "val", "out", "resume", "log_steps", "tensorboard", "profile_steps")}
     settings.update(train_sha256=train_hash, val_sha256=val_hash, model_commit=revision,
                     metric_for_best_model="macro_f1")
     saved = json.loads(manifest.read_text()) if args.resume else None
@@ -183,7 +202,12 @@ def main():
         saved.setdefault("adapter", "lora")  # runs saved before --adapter existed used LoRA
     if args.resume and settings != saved:
         parser.error("data or training settings changed since checkpoint")
+
+    profiling = args.profile_steps > 0
     args.out.mkdir(parents=True, exist_ok=True)
+    # transformers 5 removed TrainingArguments(logging_dir=...); its TensorBoard
+    # callback reads this variable when the Trainer is created.
+    os.environ["TENSORBOARD_LOGGING_DIR"] = str(args.out / "tensorboard")
     training = TrainingArguments(
         output_dir=str(args.out), num_train_epochs=args.epochs, seed=args.seed,
         per_device_train_batch_size=args.batch_size, per_device_eval_batch_size=args.batch_size,
@@ -192,9 +216,11 @@ def main():
         optim="adamw_torch", learning_rate=args.lr, warmup_steps=0.05,
         lr_scheduler_type="linear", max_grad_norm=1.0, logging_steps=args.log_steps,
         logging_first_step=True, disable_tqdm=True,
-        report_to="tensorboard" if args.tensorboard else "none",
-        eval_strategy="epoch", save_strategy="epoch", save_total_limit=2,
-        load_best_model_at_end=True, metric_for_best_model=settings["metric_for_best_model"], greater_is_better=True,
+        report_to="tensorboard" if args.tensorboard and not profiling else "none",
+        eval_strategy="no" if profiling else "epoch", save_strategy="no" if profiling else "epoch",
+        save_total_limit=2, max_steps=args.profile_steps or -1,
+        load_best_model_at_end=not profiling, metric_for_best_model=settings["metric_for_best_model"],
+        greater_is_better=True,
         label_names=["labels"],
     )
     trainer = Trainer(model=model, args=training, processing_class=tokenizer,
@@ -204,12 +230,25 @@ def main():
                       compute_loss_func=classification_loss,
                       callbacks=[Progress()])
     trainer.remove_callback(PrinterCallback)
+    torch.cuda.reset_peak_memory_stats()
+    if profiling:
+        print(f"PROFILE | {args.profile_steps} optimizer steps | no evaluation or checkpoints", flush=True)
+        result = trainer.train()
+        per_step = result.metrics["train_runtime"] / args.profile_steps
+        steps_per_epoch = -(-len(y_train) // (args.batch_size * args.accumulation))
+        print(f"PROFILE RESULT | peak GPU memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB allocated, "
+              f"{torch.cuda.max_memory_reserved() / 2**30:.1f} GiB reserved | {per_step:.2f} s/step "
+              f"| about {per_step * steps_per_epoch / 3600:.1f} h per epoch ({steps_per_epoch:,} steps), "
+              f"excluding validation", flush=True)
+        return
     if not args.resume:
         manifest.write_text(json.dumps(settings, indent=2))
     print(f"Starting training | resume checkpoint {checkpoint or 'none'}", flush=True)
     trainer.train(resume_from_checkpoint=checkpoint)
     trainer.save_model(str(args.out / "best"))
     print(f"DONE | best validation macro-F1 {trainer.state.best_metric:.4f} | {args.out / 'best'}", flush=True)
+    print(f"PEAK GPU MEMORY | {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB allocated, "
+          f"{torch.cuda.max_memory_reserved() / 2**30:.1f} GiB reserved (this job only)", flush=True)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, EvalPrediction
 
 from src.models.qwen3 import MODELS
-from src.train_qwen3 import ai_generators, metrics, read_split
+from src.train_qwen3 import ai_generators, auroc, metrics, read_split
 
 
 def fast_detectgpt_scores(model, tokenizer, passages, max_length, batch_size, device):
@@ -46,19 +46,6 @@ def fast_detectgpt_scores(model, tokenizer, passages, max_length, batch_size, de
     if not np.isfinite(scores).all():
         raise ValueError("Non-finite scores; passages need at least two tokens")
     return scores
-
-
-def auroc(scores, labels):
-    # Mann-Whitney statistic with average ranks for ties.
-    order = np.argsort(scores, kind="mergesort")
-    ranks = np.empty(len(scores))
-    sorted_scores = scores[order]
-    edges = np.flatnonzero(np.diff(sorted_scores)) + 1
-    for lo, hi in zip(np.r_[0, edges], np.r_[edges, len(scores)]):
-        ranks[order[lo:hi]] = (lo + hi + 1) / 2
-    positives = labels == 1
-    n_pos, n_neg = positives.sum(), (~positives).sum()
-    return float((ranks[positives].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))
 
 
 def best_threshold(scores, labels):

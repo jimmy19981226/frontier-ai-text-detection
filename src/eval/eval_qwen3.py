@@ -15,7 +15,7 @@ from safetensors import safe_open
 from transformers import AutoTokenizer, DataCollatorWithPadding, EvalPrediction
 
 from src.models.qwen3 import MODELS, load_qwen3
-from src.train_qwen3 import ai_generators, classification_loss, metrics, read_split, tokenize
+from src.train_qwen3 import ai_generators, auroc, classification_loss, metrics, read_split, tokenize
 
 
 def load_checkpoint(checkpoint, settings, device):
@@ -59,7 +59,29 @@ def evaluate(model, tokenizer, passages, labels, max_length, batch_size, device)
     scores = metrics(EvalPrediction(predictions=predictions, label_ids=actual))
     # Rows are true classes and columns are predicted classes (human=0, AI=1).
     confusion = np.bincount(2 * actual + predictions.argmax(axis=1), minlength=4).reshape(2, 2)
-    return {"loss": loss_sum, **scores}, confusion
+    # The AI-minus-human logit ranks passages independently of the argmax cutoff.
+    margin = predictions[:, 1] - predictions[:, 0]
+    return {"loss": loss_sum, **scores, "auroc": auroc(margin, actual)}, confusion, margin
+
+
+def read_sources(path):
+    # Same row order as read_split, which skips only blank lines.
+    with Path(path).open() as source:
+        return [json.loads(line).get("source", "unknown") for line in source if line.strip()]
+
+
+def print_domains(sources, labels, margin):
+    sources, labels, predicted = np.asarray(sources), np.asarray(labels), (margin > 0).astype(int)
+    print(f"\nBY DOMAIN (argmax cutoff)")
+    print(f"{'Domain':<12} {'Human':>6} {'AI':>6} {'Accuracy':>9} {'Human FPR':>10} {'AI recall':>10} {'AUROC':>7}")
+    for domain in sorted(set(sources)):
+        keep = sources == domain
+        y, p = labels[keep], predicted[keep]
+        human, ai = y == 0, y == 1
+        fpr = f"{p[human].mean():.2%}" if human.any() else "—"
+        recall = f"{p[ai].mean():.2%}" if ai.any() else "—"
+        area = f"{auroc(margin[keep], y):.4f}" if human.any() and ai.any() else "—"
+        print(f"{domain:<12} {human.sum():>6,} {ai.sum():>6,} {np.mean(p == y):>9.2%} {fpr:>10} {recall:>10} {area:>7}")
 
 
 def print_results(split, scores, confusion, elapsed):
@@ -78,6 +100,7 @@ def print_results(split, scores, confusion, elapsed):
     print(f"{'Accuracy':<26} {scores['accuracy']:.2%}")
     print(f"{'Human false-positive rate':<26} {scores['human_fpr']:.2%}")
     print(f"{'AI recall':<26} {ai_detected / (ai_detected + ai_missed):.2%}")
+    print(f"{'AUROC':<26} {scores['auroc']:.4f}")
     print(f"{'Cross-entropy loss':<26} {scores['loss']:.6g}")
     print(f"{'Scoring time':<26} {elapsed:,.1f}s ({total / elapsed:,.1f} passages/s)", flush=True)
 
@@ -114,8 +137,10 @@ def main():
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
     started = perf_counter()
-    scores, confusion = evaluate(model, tokenizer, passages, labels, settings["max_length"], args.batch_size, device)
+    scores, confusion, margin = evaluate(model, tokenizer, passages, labels, settings["max_length"],
+                                         args.batch_size, device)
     print_results(split_name, scores, confusion, perf_counter() - started)
+    print_domains(read_sources(args.data), labels, margin)
 
 
 if __name__ == "__main__":
