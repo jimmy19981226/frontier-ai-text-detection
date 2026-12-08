@@ -64,10 +64,25 @@ def evaluate(model, tokenizer, passages, labels, max_length, batch_size, device)
     return {"loss": loss_sum, **scores, "auroc": auroc(margin, actual)}, confusion, margin
 
 
-def read_sources(path):
+def read_rows(path):
     # Same row order as read_split, which skips only blank lines.
     with Path(path).open() as source:
-        return [json.loads(line).get("source", "unknown") for line in source if line.strip()]
+        return [json.loads(line) for line in source if line.strip()]
+
+
+def save_predictions(path, rows, margin):
+    # One line per passage, in data-file order, for error analysis.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as out:
+        for row, value in zip(rows, margin, strict=True):
+            predicted = int(value > 0)
+            out.write(json.dumps({
+                "id": row.get("id"), "human_id": row.get("human_id"), "title": row.get("title"),
+                "source": row.get("source", "unknown"), "generator": row.get("generator"),
+                "n_words": row.get("n_words"), "label": row["label"], "predicted": predicted,
+                "correct": predicted == row["label"], "margin": round(float(value), 4),
+            }, ensure_ascii=False) + "\n")
+    print(f"\nPredictions saved to {path} ({len(rows):,} rows)", flush=True)
 
 
 def print_domains(sources, labels, margin):
@@ -112,6 +127,8 @@ def main():
     parser.add_argument("--split", required=True, choices=("val", "test_seen", "test_unseen"))
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    parser.add_argument("--save-predictions", type=Path, metavar="JSONL",
+                        help="Also write one prediction per passage (label, predicted, AI-minus-human margin)")
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
@@ -140,7 +157,10 @@ def main():
     scores, confusion, margin = evaluate(model, tokenizer, passages, labels, settings["max_length"],
                                          args.batch_size, device)
     print_results(split_name, scores, confusion, perf_counter() - started)
-    print_domains(read_sources(args.data), labels, margin)
+    rows = read_rows(args.data)
+    print_domains([row.get("source", "unknown") for row in rows], labels, margin)
+    if args.save_predictions:
+        save_predictions(args.save_predictions, rows, margin)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,8 @@
 #SBATCH --cpus-per-task=8
 
 # Submit through the wrapper:  bash scripts/submit_eval.sh checkpoints/qwen3-8b-lora-e1
-# Scores RUN_DIR/best on every official evaluation file, one after another.
+# Scores RUN_DIR/best on every official evaluation file, one after another, and
+# saves one prediction per passage to RUN_DIR/predictions/<file name>.
 set -euo pipefail
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
@@ -31,7 +32,8 @@ for item in "${evaluations[@]}"; do
     read -r split data <<<"$item"
     echo
     echo "================ ${data} ================"
-    if ! "${python_bin}" -B -u -m src.eval.eval_qwen3 --checkpoint "${run_dir}/best" --data "$data" --split "$split"; then
+    if ! "${python_bin}" -B -u -m src.eval.eval_qwen3 --checkpoint "${run_dir}/best" --data "$data" --split "$split" \
+            --save-predictions "${run_dir}/predictions/$(basename "$data")"; then
         echo "FAILED | ${data}" >&2
         failed=1
     fi
