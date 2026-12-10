@@ -1,0 +1,119 @@
+"""Generate frontier-model TRAINING passages with Kimi K2.6 on one 8 x A100 node.
+
+Uses the same 2,250 titles and verbatim prompts as the GPT-6.2 Astra run
+(data/processed/gpt_astra_prompts.jsonl), and the same sampling as the other open
+generators (temperature 0.8, top-p 0.95, per-title seed). Kimi's thinking mode is
+turned off ("Instant mode"), so only the final passage is produced.
+
+Run through scripts/generate_kimi.sbatch (GPU node, offline Hugging Face cache):
+  python -m src.data.generate_kimi --pilot     # first train arXiv + Wikipedia title
+  python -m src.data.generate_kimi             # everything not yet saved
+"""
+import argparse
+import hashlib
+import json
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from src.data.generate_gpt import COUNTS, PROMPTS_PATH, problem
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT_DIR = ROOT / "data/generated/frontier/kimi"
+OUT_PATH = OUT_DIR / "texts.jsonl"
+FAIL_PATH = OUT_DIR / "failures.jsonl"
+MODEL_ID = "moonshotai/Kimi-K2.6"
+REVISION = "7eb5002f6aadc958aed6a9177b7ed26bb94011bb"
+SAMPLING = {"temperature": 0.8, "top_p": 0.95, "max_tokens": 1024}
+SEED = 42
+
+
+def record_seed(seed, record_id):
+    """Same per-title seed rule as src/data/generate.py."""
+    return int.from_bytes(hashlib.sha256(f"{seed}:{record_id}".encode()).digest()[:4], "big")
+
+
+def load_done(path):
+    if not path.exists():
+        return set()
+    return {json.loads(l)["human_id"] for l in path.open() if l.strip() and json.loads(l).get("text", "").strip()}
+
+
+def ordered(rows):
+    """Interleave the four (split, source) groups so partial runs stay balanced."""
+    position, seen = {}, {}
+    for r in rows:
+        key = (r["split"], r["source"])
+        seen[key] = seen.get(key, 0) + 1
+        position[r["human_id"]] = seen[key] / COUNTS[key]
+    return sorted(rows, key=lambda r: position[r["human_id"]])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--pilot", action="store_true")
+    ap.add_argument("--limit", type=int, help="Generate at most this many titles this run")
+    ap.add_argument("--batch", type=int, default=64, help="Titles per vLLM call; results are saved after each")
+    ap.add_argument("--max-model-len", type=int, default=2048)
+    ap.add_argument("--gpu-memory-utilization", type=float, default=0.95)
+    ap.add_argument("--max-num-seqs", type=int, default=32)
+    args = ap.parse_args()
+
+    rows = [json.loads(l) for l in PROMPTS_PATH.open() if l.strip()]
+    if args.pilot:
+        rows = [next(r for r in rows if r["split"] == "train" and r["source"] == s) for s in ("arxiv", "wikipedia")]
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    done = load_done(OUT_PATH)
+    todo = ordered([r for r in rows if r["human_id"] not in done])
+    if args.limit:
+        todo = todo[:args.limit]
+    print(f"{len(done)} already saved, {len(todo)} to generate", flush=True)
+    if not todo:
+        return
+
+    from huggingface_hub import snapshot_download
+    from vllm import LLM, SamplingParams
+
+    path = snapshot_download(MODEL_ID, revision=REVISION, local_files_only=True)
+    started = time.time()
+    llm = LLM(model=path, tensor_parallel_size=8, trust_remote_code=True,
+              max_model_len=args.max_model_len, gpu_memory_utilization=args.gpu_memory_utilization,
+              max_num_seqs=args.max_num_seqs, limit_mm_per_prompt={"image": 0, "video": 0}, seed=SEED)
+    print(f"MODEL LOADED in {time.time() - started:,.0f}s", flush=True)
+
+    saved = failed = 0
+    for start in range(0, len(todo), args.batch):
+        batch = todo[start:start + args.batch]
+        messages = [[{"role": "user", "content": r["prompt"]}] for r in batch]
+        params = [SamplingParams(seed=record_seed(SEED, r["human_id"]), **SAMPLING) for r in batch]
+        t0 = time.time()
+        outputs = llm.chat(messages, params, use_tqdm=False, chat_template_kwargs={"thinking": False})
+        stamp = datetime.now(timezone.utc).isoformat()
+        with OUT_PATH.open("a") as ok_fh, FAIL_PATH.open("a") as fail_fh:
+            for r, out in zip(batch, outputs, strict=True):
+                comp = out.outputs[0]
+                text = comp.text.replace("<think></think>", "").strip()
+                reason = problem(text) or ("hit max_tokens" if comp.finish_reason == "length" else None)
+                if reason:
+                    failed += 1
+                    fail_fh.write(json.dumps({"human_id": r["human_id"], "reason": reason, "text": text[:300], "created": stamp},
+                                             ensure_ascii=False) + "\n")
+                    continue
+                saved += 1
+                rec = {k: r[k] for k in ("human_id", "title", "source", "split", "prompt")}
+                rec.update(text=text, generator="kimi", generator_role="seen", model_id=MODEL_ID, model_revision=REVISION,
+                           thinking=False, record_seed=record_seed(SEED, r["human_id"]), n_generated_tokens=len(comp.token_ids),
+                           generation=SAMPLING, created=stamp)
+                ok_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        done_n = start + len(batch)
+        print(f"PROGRESS | {done_n:,}/{len(todo):,} | saved {saved:,} | failed {failed:,} | batch {time.time() - t0:,.0f}s", flush=True)
+        if args.pilot:
+            for r, out in zip(batch, outputs):
+                print(f"\n===== {r['source']} | {r['title']}\n{out.outputs[0].text.strip()}\n", flush=True)
+    print(f"DONE | saved {saved:,} | failed {failed:,}", flush=True)
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    main()
