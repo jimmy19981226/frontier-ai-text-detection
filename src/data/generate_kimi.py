@@ -1,8 +1,11 @@
 """Generate frontier-model TRAINING passages with Kimi K2.6 on one 8 x A100 node.
 
-Uses the same 2,250 titles and verbatim prompts as the GPT-6.2 Astra run
-(data/processed/gpt_astra_prompts.jsonl), and the same sampling as the other open
-generators (temperature 0.8, top-p 0.95, per-title seed). Kimi's thinking mode is
+Covers all 9,000 train + val titles (8,000 + 1,000), the same titles as the reserved
+gpt-oss passages, so a gpt-oss control can be trained on identical titles. Prompts are
+copied verbatim from the Llama generation file. The 2,250 GPT-6.2 Astra titles
+(data/processed/gpt_astra_prompts.jsonl) are generated first, so a partial run still
+contains that subset. Titles are saved once to data/processed/kimi_prompts.jsonl.
+Uses the same sampling as the other open generators (temperature 0.8, top-p 0.95, per-title seed). Kimi's thinking mode is
 turned off ("Instant mode"), so only the final passage is produced.
 
 Run through scripts/generate_kimi.sbatch (GPU node, offline Hugging Face cache):
@@ -17,9 +20,10 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from src.data.generate_gpt import COUNTS, PROMPTS_PATH, problem
+from src.data.generate_gpt import KEEP, PROMPTS_PATH as ASTRA_PROMPTS_PATH, SOURCE_PATH, problem
 
 ROOT = Path(__file__).resolve().parents[2]
+PROMPTS_PATH = ROOT / "data/processed/kimi_prompts.jsonl"
 OUT_DIR = ROOT / "data/generated/frontier/kimi"
 OUT_PATH = OUT_DIR / "texts.jsonl"
 FAIL_PATH = OUT_DIR / "failures.jsonl"
@@ -34,6 +38,26 @@ def record_seed(seed, record_id):
     return int.from_bytes(hashlib.sha256(f"{seed}:{record_id}".encode()).digest()[:4], "big")
 
 
+def select_prompts():
+    """All train + val titles: the Astra subset first (priority 0), then the rest (priority 1)."""
+    if PROMPTS_PATH.exists():
+        return [json.loads(l) for l in PROMPTS_PATH.open() if l.strip()]
+    pool = {}
+    for line in SOURCE_PATH.open():
+        r = json.loads(line)
+        if r["split"] in ("train", "val"):
+            pool[r["human_id"]] = {k: r.get(k) for k in KEEP}
+    astra = [json.loads(l)["human_id"] for l in ASTRA_PROMPTS_PATH.open() if l.strip()]
+    first = set(astra)
+    rows = [dict(pool[h], priority=0) for h in astra]
+    rows += [dict(pool[h], priority=1) for h in sorted(pool) if h not in first]
+    assert len(rows) == len(pool) == 9000, len(rows)
+    with PROMPTS_PATH.open("w") as fh:
+        for r in rows:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+    return rows
+
+
 def load_done(path):
     if not path.exists():
         return set()
@@ -41,12 +65,15 @@ def load_done(path):
 
 
 def ordered(rows):
-    """Interleave the four (split, source) groups so partial runs stay balanced."""
-    position, seen = {}, {}
+    """Priority 0 first; within a priority, interleave the (split, source) groups so partial runs stay balanced."""
+    total, seen, position = {}, {}, {}
     for r in rows:
-        key = (r["split"], r["source"])
+        key = (r["priority"], r["split"], r["source"])
+        total[key] = total.get(key, 0) + 1
+    for r in rows:
+        key = (r["priority"], r["split"], r["source"])
         seen[key] = seen.get(key, 0) + 1
-        position[r["human_id"]] = seen[key] / COUNTS[key]
+        position[r["human_id"]] = (r["priority"], seen[key] / total[key])
     return sorted(rows, key=lambda r: position[r["human_id"]])
 
 
@@ -60,7 +87,7 @@ def main():
     ap.add_argument("--max-num-seqs", type=int, default=32)
     args = ap.parse_args()
 
-    rows = [json.loads(l) for l in PROMPTS_PATH.open() if l.strip()]
+    rows = select_prompts()
     if args.pilot:
         rows = [next(r for r in rows if r["split"] == "train" and r["source"] == s) for s in ("arxiv", "wikipedia")]
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -79,7 +106,9 @@ def main():
     started = time.time()
     llm = LLM(model=path, tensor_parallel_size=8, trust_remote_code=True,
               max_model_len=args.max_model_len, gpu_memory_utilization=args.gpu_memory_utilization,
-              max_num_seqs=args.max_num_seqs, limit_mm_per_prompt={"image": 0, "video": 0}, seed=SEED)
+              max_num_seqs=args.max_num_seqs, limit_mm_per_prompt={"image": 0, "video": 0}, seed=SEED,
+              # vLLM's custom all-reduce crashed during CUDA-graph capture on dw-1-4 (job 16242090)
+              disable_custom_all_reduce=True)
     print(f"MODEL LOADED in {time.time() - started:,.0f}s", flush=True)
 
     saved = failed = 0
@@ -101,7 +130,7 @@ def main():
                                              ensure_ascii=False) + "\n")
                     continue
                 saved += 1
-                rec = {k: r[k] for k in ("human_id", "title", "source", "split", "prompt")}
+                rec = {k: r[k] for k in ("human_id", "title", "source", "split", "subject", "prompt")}
                 rec.update(text=text, generator="kimi", generator_role="seen", model_id=MODEL_ID, model_revision=REVISION,
                            thinking=False, record_seed=record_seed(SEED, r["human_id"]), n_generated_tokens=len(comp.token_ids),
                            generation=SAMPLING, created=stamp)

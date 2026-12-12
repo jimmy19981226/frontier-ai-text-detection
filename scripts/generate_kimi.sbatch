@@ -13,7 +13,7 @@
 
 # Kimi K2.6 (595 GB INT4) needs all 8 A100 80 GB GPUs of one node.
 #   Pilot (2 passages):  sbatch --time=02:00:00 scripts/generate_kimi.sbatch --pilot
-#   Full run:            sbatch --time=12:00:00 scripts/generate_kimi.sbatch
+#   Full run (9,000):    sbatch --time=12:00:00 scripts/generate_kimi.sbatch
 # Arguments are passed to python -m src.data.generate_kimi. Submit from the project root.
 set -euo pipefail
 export HF_HUB_OFFLINE=1

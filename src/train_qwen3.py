@@ -19,6 +19,8 @@ from src.models.qwen3 import MODELS, load_qwen3
 
 
 UNSEEN_GENERATORS = ("gpt-oss", "claude")
+# Experiment 2 adds one extra training generator (rows marked generator_role "seen").
+SEEN_GENERATORS = ("llama", "gemma", "olmo", "phi", "gpt-oss", "kimi", "gpt")
 ADAPTER_NAMES = {"lora": "LoRA", "dora": "DoRA"}
 
 
@@ -51,7 +53,7 @@ def read_split(path, split, *, unseen=False):
             if not all(isinstance(s, str) and s.strip() for s in (title, passage)):
                 raise ValueError(f"{where}: missing title or passage")
             generator = row.get("generator")
-            allowed = UNSEEN_GENERATORS if unseen else ("llama", "gemma", "olmo", "phi")
+            allowed = UNSEEN_GENERATORS if unseen else SEEN_GENERATORS
             if label == 0:
                 allowed = (None, "human")
             if generator not in allowed or (row.get("generator_role") == "unseen" and not unseen):

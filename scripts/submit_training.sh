@@ -15,6 +15,9 @@ Options:
   --epochs N         Training epochs (default: 1)
   --profile [N]      Short memory and speed check of N steps (default: 20);
                      saves nothing and writes to /tmp
+  --extra-generator NAME
+                     Train on data/cleaned/{train,val}_plus_NAME.jsonl (built by
+                     python -m src.data.build_extra_train NAME); output gets -plus-NAME
   --resume           Continue an interrupted run in the same output directory
   --no-tensorboard   Do not record TensorBoard curves (recorded by default in
                      <output>/tensorboard; view with tensorboard --logdir checkpoints)
@@ -61,12 +64,14 @@ tensorboard=true
 dry_run=false
 wall_time=""
 train_args=()
+extra=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --adapter) need_value "$@"; adapter=$2; shift 2 ;;
         --epochs) need_value "$@"; epochs=$2; shift 2 ;;
         --profile)
             if [[ $# -ge 2 && $2 =~ ^[1-9][0-9]*$ ]]; then profile=$2; shift 2; else profile=20; shift; fi ;;
+        --extra-generator) need_value "$@"; extra=$2; shift 2 ;;
         --resume) resume=true; shift ;;
         --no-tensorboard) tensorboard=false; shift ;;
         --mem) need_value "$@"; memory=$2; shift 2 ;;
@@ -84,6 +89,15 @@ done
 if [[ $profile -gt 0 ]] && $resume; then die "--profile and --resume cannot be combined"; fi
 
 name="qwen3-$(echo "$size" | tr 'A-Z' 'a-z')-${adapter}"
+train_file=data/cleaned/train.jsonl
+val_file=data/cleaned/val.jsonl
+suffix=""
+if [[ -n $extra ]]; then
+    [[ $extra =~ ^[a-z0-9-]+$ ]] || die "invalid --extra-generator name"
+    train_file=data/cleaned/train_plus_${extra}.jsonl
+    val_file=data/cleaned/val_plus_${extra}.jsonl
+    suffix="-plus-${extra}"
+fi
 if [[ $profile -gt 0 ]]; then
     mode=profile
     wall_time=${wall_time:-01:00:00}
@@ -95,7 +109,7 @@ else
         if [[ $hours -ge 72 ]]; then wall_time=3-00:00:00
         else wall_time="$((hours / 24))-$(printf '%02d' $((hours % 24))):00:00"; fi
     fi
-    out="checkpoints/${name}-e${epochs}"
+    out="checkpoints/${name}-e${epochs}${suffix}"
 fi
 [[ $wall_time =~ ^([0-9]+-)?[0-9]+(:[0-5][0-9]){0,2}$ ]] || die "invalid --time format"
 
@@ -105,7 +119,8 @@ if [[ $mode == train ]] && ! $resume && [[ -d "$project_root/$out" ]] && [[ -n "
     die "$out already has files; use --resume to continue it"
 fi
 
-python_args=(--train data/cleaned/train.jsonl --val data/cleaned/val.jsonl --out "$out"
+for f in "$train_file" "$val_file"; do [[ -f "$project_root/$f" ]] || die "$f not found"; done
+python_args=(--train "$train_file" --val "$val_file" --out "$out"
              --size "$size" --adapter "$adapter" --epochs "$epochs")
 if [[ $profile -gt 0 ]]; then python_args+=(--profile-steps "$profile"); fi
 if $resume; then python_args+=(--resume); fi
@@ -114,7 +129,7 @@ command=(
     sbatch "--job-name=cs674-${name}-${mode}"
     "--mem=${memory}" "--time=${wall_time}"
     "--chdir=${project_root}"
-    "--output=${project_root}/logs/${mode}-${name}-e${epochs}-%j.log"
+    "--output=${project_root}/logs/${mode}-${name}-e${epochs}${suffix}-%j.log"
     "${script_dir}/train.sbatch"
     "${python_args[@]}" "${train_args[@]}"
 )
