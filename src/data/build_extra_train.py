@@ -5,6 +5,7 @@ the original train/val rows unchanged, plus that generator's passages on the sam
 train/val titles, marked as a seen generator.
 
   python -m src.data.build_extra_train gpt-oss   # weak-model control (run C)
+  python -m src.data.build_extra_train kimi      # frontier generator (run B)
 """
 import argparse
 import collections
@@ -13,7 +14,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CLEANED = ROOT / "data/cleaned"
-SOURCES = {"gpt-oss": CLEANED / "reserved_gpt_oss.jsonl"}
+SOURCES = {"gpt-oss": CLEANED / "reserved_gpt_oss.jsonl",
+           "kimi": ROOT / "data/generated/frontier/kimi/texts.jsonl"}
+
+
+def as_cleaned_row(r, generator):
+    """Raw generation record -> the cleaned row format used by train.jsonl."""
+    if "label" in r:
+        return r
+    text = r["text"].strip()
+    return {"id": f"{r['human_id']}--{generator}", "title": r["title"], "source": r["source"],
+            "split": r["split"], "human_id": r["human_id"], "text": text,
+            "n_words": len(text.split()), "label": 1, "generator": generator, "generator_role": "seen"}
 
 
 def read(path):
@@ -25,16 +37,19 @@ def main():
     ap.add_argument("generator", choices=sorted(SOURCES))
     args = ap.parse_args()
 
-    extra = read(SOURCES[args.generator])
+    extra = [as_cleaned_row(r, args.generator) for r in read(SOURCES[args.generator])]
     for split in ("train", "val"):
         base = read(CLEANED / f"{split}.jsonl")
-        titles = {r["human_id"] for r in base if r["label"] == 0}
+        humans = {r["human_id"]: r for r in base if r["label"] == 0}
         added = []
         for r in extra:
             if r["split"] != split:
                 continue
-            if r["human_id"] not in titles or r["label"] != 1 or r["generator"] != args.generator:
+            h = humans.get(r["human_id"])
+            if h is None or r["label"] != 1 or r["generator"] != args.generator:
                 raise ValueError(f"{r['id']}: not an AI passage on a {split} title")
+            if (r["title"], r["source"]) != (h["title"], h["source"]):
+                raise ValueError(f"{r['id']}: title or source differs from the human row")
             added.append(dict(r, generator_role="seen"))
         if len({r["human_id"] for r in added}) != len(added):
             raise ValueError(f"duplicate {args.generator} titles in {split}")

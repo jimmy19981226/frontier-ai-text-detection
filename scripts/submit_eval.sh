@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: bash scripts/submit_eval.sh RUN_DIR [--time TIME] [--mem SIZE] [--dry-run]
+Usage: bash scripts/submit_eval.sh RUN_DIR [--after TRAIN_JOB_ID] [--time TIME] [--mem SIZE] [--dry-run]
 
 Scores RUN_DIR/best on validation, the seen test, the full and length-matched
 gpt-oss tests, and the full and length-matched Claude tests. All results go to
@@ -20,8 +20,17 @@ if [[ $# -eq 0 ]]; then usage >&2; exit 2; fi
 if [[ $1 == -h || $1 == --help ]]; then usage; exit 0; fi
 run_dir=${1%/}
 shift
-[[ -f "$run_dir/run.json" && -d "$run_dir/best" ]] || die "$run_dir needs run.json and best/"
-size=$(sed -n 's/.*"size": *"\([^"]*\)".*/\1/p' "$run_dir/run.json")
+after=""
+if [[ ${1:-} == --after ]]; then
+    [[ -n ${2:-} ]] || die "--after requires a job ID"; after=$2; shift 2
+fi
+if [[ -n $after ]]; then
+    # The training job has not finished yet: take the size from the run name.
+    size=$(basename "$run_dir" | sed -n 's/^qwen3-\([0-9.]*[bB]\)-.*/\1/p' | tr b B)
+else
+    [[ -f "$run_dir/run.json" && -d "$run_dir/best" ]] || die "$run_dir needs run.json and best/"
+    size=$(sed -n 's/.*"size": *"\([^"]*\)".*/\1/p' "$run_dir/run.json")
+fi
 
 # About 15,000 passages in total; 1.7B scores about 54 passages/s.
 case "$size" in
@@ -46,6 +55,7 @@ project_root="$(cd -- "$script_dir/.." && pwd)"
 name=$(basename "$run_dir")
 command=(
     sbatch "--job-name=cs674-eval-${name}" "--mem=${memory}" "--time=${wall_time}"
+    ${after:+"--dependency=afterok:${after}"}
     "--chdir=${project_root}" "--output=${project_root}/logs/eval-${name}-%j.log"
     "${script_dir}/eval.sbatch" "$run_dir"
 )

@@ -18,6 +18,7 @@ Options:
   --extra-generator NAME
                      Train on data/cleaned/{train,val}_plus_NAME.jsonl (built by
                      python -m src.data.build_extra_train NAME); output gets -plus-NAME
+  --seed N           Training seed (default: 42); other seeds add -sN to the output name
   --resume           Continue an interrupted run in the same output directory
   --no-tensorboard   Do not record TensorBoard curves (recorded by default in
                      <output>/tensorboard; view with tensorboard --logdir checkpoints)
@@ -65,6 +66,7 @@ dry_run=false
 wall_time=""
 train_args=()
 extra=""
+seed=42
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --adapter) need_value "$@"; adapter=$2; shift 2 ;;
@@ -72,6 +74,7 @@ while [[ $# -gt 0 ]]; do
         --profile)
             if [[ $# -ge 2 && $2 =~ ^[1-9][0-9]*$ ]]; then profile=$2; shift 2; else profile=20; shift; fi ;;
         --extra-generator) need_value "$@"; extra=$2; shift 2 ;;
+        --seed) need_value "$@"; seed=$2; shift 2 ;;
         --resume) resume=true; shift ;;
         --no-tensorboard) tensorboard=false; shift ;;
         --mem) need_value "$@"; memory=$2; shift 2 ;;
@@ -98,6 +101,8 @@ if [[ -n $extra ]]; then
     val_file=data/cleaned/val_plus_${extra}.jsonl
     suffix="-plus-${extra}"
 fi
+[[ $seed =~ ^[0-9]+$ ]] || die "--seed must be a non-negative integer"
+if [[ $seed != 42 ]]; then suffix="${suffix}-s${seed}"; fi
 if [[ $profile -gt 0 ]]; then
     mode=profile
     wall_time=${wall_time:-01:00:00}
@@ -121,7 +126,7 @@ fi
 
 for f in "$train_file" "$val_file"; do [[ -f "$project_root/$f" ]] || die "$f not found"; done
 python_args=(--train "$train_file" --val "$val_file" --out "$out"
-             --size "$size" --adapter "$adapter" --epochs "$epochs")
+             --size "$size" --adapter "$adapter" --epochs "$epochs" --seed "$seed")
 if [[ $profile -gt 0 ]]; then python_args+=(--profile-steps "$profile"); fi
 if $resume; then python_args+=(--resume); fi
 if $tensorboard && [[ $profile -eq 0 ]]; then python_args+=(--tensorboard); fi
