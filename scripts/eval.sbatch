@@ -15,7 +15,7 @@ export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 
 run_dir=${1:?usage: eval.sbatch RUN_DIR}
-python_bin="${EVAL_PYTHON:-/home/chen1226/.conda/envs/cs674-gen/bin/python}"
+python_bin="${EVAL_PYTHON:-${HOME}/.conda/envs/cs674-gen/bin/python}"
 echo "Job: ${SLURM_JOB_ID} | node: ${SLURMD_NODENAME:-unknown} | started: $(date '+%F %T')"
 echo "Commit: $(git rev-parse --short HEAD 2>/dev/null || echo unknown) | checkpoint: ${run_dir}/best"
 

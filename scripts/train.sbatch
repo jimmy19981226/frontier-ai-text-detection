@@ -21,7 +21,7 @@ if [[ ! -f src/train_qwen3.py ]]; then
     echo "Submit from the project root containing src/train_qwen3.py." >&2
     exit 1
 fi
-python_bin="${TRAIN_PYTHON:-/home/chen1226/.conda/envs/cs674-gen/bin/python}"
+python_bin="${TRAIN_PYTHON:-${HOME}/.conda/envs/cs674-gen/bin/python}"
 
 echo "Job: ${SLURM_JOB_ID} | node: ${SLURMD_NODENAME:-unknown} | started: $(date '+%F %T')"
 echo "Commit: $(git rev-parse --short HEAD 2>/dev/null || echo unknown)$(git diff --quiet 2>/dev/null || echo ' (uncommitted changes)')"

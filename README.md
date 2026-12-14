@@ -1,6 +1,6 @@
 # To Catch a Frontier Model, Train on One: Detecting Claude-Written Text
 
-Fine-tuned Qwen3 detectors (1.7B to 32B, LoRA/DoRA) reach **near-perfect accuracy on the AI generators they were trained on, yet miss up to half of the text written by a frontier model (Claude Opus 5.5)**. This project builds a 54,000-passage benchmark, diagnoses why that happens, and shows that **training on a frontier-level generator (Kimi K2.6) instead of weaker open models raises Claude detection from 0.77 to 0.96 macro-F1** at the same data size.
+Fine-tuned Qwen3 detectors (1.7B to 32B, LoRA/DoRA) reach **near-perfect accuracy on the AI generators they were trained on, yet miss roughly half of the text written by a frontier model (Claude Opus 5.5)**. This project builds a 54,000-passage benchmark, diagnoses why that happens, and shows that **training on a frontier-level generator (Kimi K2.6) instead of weaker open models raises Claude detection from 0.77 to 0.96 macro-F1** at the same data size.
 
 > All experiments were run on an A100 Slurm cluster; every number below is recomputed from saved per-passage predictions, and the training-data experiments use three seeds each.
 
@@ -13,7 +13,7 @@ Fine-tuned Qwen3 detectors (1.7B to 32B, LoRA/DoRA) reach **near-perfect accurac
 | Same recipe, **Kimi K2.6** as the only AI writer | 0.932 ± 0.022 | 0.996 | 86.5% |
 | **Kimi K2.6, 4 passages per title** (same size as baseline) | **0.961 ± 0.018** | **0.996** | **92.3%** |
 
-- **Bigger detectors generalize worse.** From 1.7B to 32B, accuracy on training generators stays at about 1.000, but Claude macro-F1 falls from 0.877 to 0.701 and AUROC from 0.989 to 0.913.
+- **Bigger detectors generalize worse (single seed per size).** From 1.7B to 32B, accuracy on training generators stays at about 1.000, but Claude macro-F1 falls from 0.877 to 0.701 and AUROC from 0.989 to 0.913.
 - **The training generator matters more than the amount of data.** At identical size, titles, and class ratio, swapping four weak generators for one frontier model lifts Claude F1 by 0.20, and every Kimi seed beats every baseline seed. No human false-positive rate rises above 0.3%.
 - **Much of the gap is a misplaced decision threshold.** A deployable cut-off chosen only from human validation text (1% false alarms, no Claude data) raises the baseline from 0.766 to 0.915; Kimi-trained detectors still lead at every cut-off.
 - **It is not a vocabulary shortcut.** Kimi uses as many stereotyped "AI words" as gpt-oss, and a word-count detector finds Kimi easier than Claude, yet Kimi training transfers to Claude far better.
@@ -62,8 +62,8 @@ Frontier training data: 8,983 titles × 4 samples from **Kimi K2.6** (1T-paramet
 
 ```
 src/
-  data/      collect arXiv and Wikipedia, split, generate with 5 open models + Claude + Kimi (vLLM) + GPT,
-             build length-matched and extra-generator training sets
+  data/      collect arXiv and Wikipedia, split, generate AI text (5 open models, Claude, Kimi via vLLM;
+             a partial GPT-6.2 run that no result uses), build length-matched and extra-generator sets
   models/    Qwen3 sequence-classifier loading
   train_qwen3.py          LoRA/DoRA training (Hugging Face Trainer, seeds, TensorBoard)
   eval/      eval_qwen3.py, eval_fast_detectgpt.py, threshold_check.py,
@@ -81,6 +81,7 @@ The full step-by-step guide is in [docs/PIPELINE.md](docs/PIPELINE.md). In short
 ```bash
 python src/data/make_split.py                                  # 8k/1k/1k title split
 bash scripts/submit_generation.sh phi                          # generate AI counterparts (per model)
+python -m src.data.build_extra_train kimi4 --only             # human + Kimi x4 training data
 bash scripts/submit_training.sh 1.7B --only-generator kimi4 --seed 42
 bash scripts/submit_eval.sh checkpoints/qwen3-1.7b-lora-e1-only-kimi4 --after <train-job-id>
 python -m src.eval.threshold_check                             # cut-off analysis
@@ -88,6 +89,15 @@ sbatch scripts/embed.sbatch qwen3-1.7b-lora-e1-only-kimi4      # embedding maps
 ```
 
 Datasets, checkpoints, and logs are not committed because of size.
+
+## Data sources and licenses
+
+- **Wikipedia** introductions (`data/human/wikipedia.jsonl`) are from the May 1, 2020 [Wikipedia](https://en.wikipedia.org/) dump, licensed under
+  [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). This text, including its copies in `data/processed/`, keeps that license; record IDs identify each source article.
+- **arXiv** abstracts (`data/human/arxiv.jsonl`) come from the Cornell arXiv metadata snapshot, released under
+  [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) by [arXiv](https://arxiv.org/).
+- AI-generated passages were produced with each model under its own license and terms of use and are not committed.
+- The code is released under the MIT License (see [LICENSE](LICENSE)).
 
 ## Tech stack
 

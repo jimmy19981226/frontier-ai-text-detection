@@ -17,7 +17,7 @@
 set -euo pipefail
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
-python_bin="${EMBED_PYTHON:-/home/chen1226/.conda/envs/cs674-gen/bin/python}"
+python_bin="${EMBED_PYTHON:-${HOME}/.conda/envs/cs674-gen/bin/python}"
 echo "Job: ${SLURM_JOB_ID} | node: ${SLURMD_NODENAME:-unknown} | started: $(date '+%F %T')"
 "${python_bin}" -B -u -m src.eval.extract_embeddings --runs "$@"
 echo "Finished: $(date '+%F %T')"

@@ -38,7 +38,7 @@ if [[ ! -f src/data/generate.py ]]; then
 fi
 
 # An absolute environment Python works without interactive conda activation.
-generation_python="${GENERATION_PYTHON:-/home/chen1226/.conda/envs/cs674-gen/bin/python}"
+generation_python="${GENERATION_PYTHON:-${HOME}/.conda/envs/cs674-gen/bin/python}"
 if [[ $# -eq 0 ]]; then
     set -- --model phi --limit 20 --preview-chars -1
 fi

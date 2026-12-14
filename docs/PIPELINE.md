@@ -3,7 +3,9 @@
 Detecting AI-generated academic and encyclopedia writing, including text from
 generators held out of detector training.
 
-Run the following commands from the project root.
+Run the following commands from the project root. The Slurm scripts use the
+account, QoS, and partition of the original cluster (`dw87`, `dw`); change them
+for your own cluster.
 
 ## Split the human texts
 
@@ -29,9 +31,8 @@ status, and a hash of the source text. Inspect flagged cases and a sample of
 other hints; a grammatical definition alone does not prove a good subject hint.
 Edit `subject` to clarify an excerpt using the human source, set `reviewed` to
 `true`, and clear `review_flags` after resolving them. The seven Wikipedia hints
-in the original 20-title pilot have been reviewed against their source texts.
-The remaining automatically extracted hints still need sampling/review before
-full generation. The preparation script refuses to replace an existing hint
+in the original 20-title pilot were reviewed against their source texts. The
+preparation script refuses to replace an existing hint
 file unless `--overwrite` is explicitly supplied; that option replaces manual
 edits too.
 
@@ -287,7 +288,7 @@ at each logging step, and validation loss updates after each epoch.
 Open an SSH session that forwards port 6006 from your computer:
 
 ```bash
-ssh -L 6006:127.0.0.1:6006 chen1226@ssh.rc.byu.edu
+ssh -L 6006:127.0.0.1:6006 <user>@<login-host>
 ```
 
 Inside that session, start TensorBoard from the project root:
