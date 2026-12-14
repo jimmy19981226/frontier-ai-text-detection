@@ -7,6 +7,11 @@ train/val titles, marked as a seen generator.
   python -m src.data.build_extra_train gpt-oss   # weak-model control (run C)
   python -m src.data.build_extra_train kimi      # frontier generator (run B)
   python -m src.data.build_extra_train kimi --only   # human + Kimi only (run D)
+  python -m src.data.build_extra_train kimi4 --only  # human + 4 Kimi samples per title
+
+kimi4 uses the four Kimi samples per title (texts.jsonl and texts_s2..s4.jsonl), labeled
+as generators kimi, kimi-s2, kimi-s3, kimi-s4, matching the baseline's four AI passages
+per title.
 
 With --only, the four original generators are dropped and the files are named
 {train,val}_only_<generator>.jsonl.
@@ -18,8 +23,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CLEANED = ROOT / "data/cleaned"
-SOURCES = {"gpt-oss": CLEANED / "reserved_gpt_oss.jsonl",
-           "kimi": ROOT / "data/generated/frontier/kimi/texts.jsonl"}
+KIMI = ROOT / "data/generated/frontier/kimi"
+# name -> [(file, generator label)]
+SOURCES = {"gpt-oss": [(CLEANED / "reserved_gpt_oss.jsonl", "gpt-oss")],
+           "kimi": [(KIMI / "texts.jsonl", "kimi")],
+           "kimi4": [(KIMI / "texts.jsonl", "kimi")] + [(KIMI / f"texts_s{k}.jsonl", f"kimi-s{k}") for k in (2, 3, 4)]}
 
 
 def as_cleaned_row(r, generator):
@@ -42,7 +50,8 @@ def main():
     ap.add_argument("--only", action="store_true", help="Keep only human rows plus this generator")
     args = ap.parse_args()
 
-    extra = [as_cleaned_row(r, args.generator) for r in read(SOURCES[args.generator])]
+    extra = [as_cleaned_row(r, gen) for path, gen in SOURCES[args.generator] for r in read(path)]
+    generators = {gen for _, gen in SOURCES[args.generator]}
     for split in ("train", "val"):
         base = read(CLEANED / f"{split}.jsonl")
         if args.only:
@@ -53,12 +62,12 @@ def main():
             if r["split"] != split:
                 continue
             h = humans.get(r["human_id"])
-            if h is None or r["label"] != 1 or r["generator"] != args.generator:
+            if h is None or r["label"] != 1 or r["generator"] not in generators:
                 raise ValueError(f"{r['id']}: not an AI passage on a {split} title")
             if (r["title"], r["source"]) != (h["title"], h["source"]):
                 raise ValueError(f"{r['id']}: title or source differs from the human row")
             added.append(dict(r, generator_role="seen"))
-        if len({r["human_id"] for r in added}) != len(added):
+        if len({(r["human_id"], r["generator"]) for r in added}) != len(added):
             raise ValueError(f"duplicate {args.generator} titles in {split}")
         out = CLEANED / f"{split}_{'only' if args.only else 'plus'}_{args.generator}.jsonl"
         with out.open("w") as fh:
