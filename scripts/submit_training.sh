@@ -18,6 +18,9 @@ Options:
   --extra-generator NAME
                      Train on data/cleaned/{train,val}_plus_NAME.jsonl (built by
                      python -m src.data.build_extra_train NAME); output gets -plus-NAME
+  --only-generator NAME
+                     Train on human + NAME only: data/cleaned/{train,val}_only_NAME.jsonl
+                     (build_extra_train NAME --only); output gets -only-NAME
   --seed N           Training seed (default: 42); other seeds add -sN to the output name
   --resume           Continue an interrupted run in the same output directory
   --no-tensorboard   Do not record TensorBoard curves (recorded by default in
@@ -73,7 +76,8 @@ while [[ $# -gt 0 ]]; do
         --epochs) need_value "$@"; epochs=$2; shift 2 ;;
         --profile)
             if [[ $# -ge 2 && $2 =~ ^[1-9][0-9]*$ ]]; then profile=$2; shift 2; else profile=20; shift; fi ;;
-        --extra-generator) need_value "$@"; extra=$2; shift 2 ;;
+        --extra-generator) need_value "$@"; extra=$2; mix=plus; shift 2 ;;
+        --only-generator) need_value "$@"; extra=$2; mix=only; shift 2 ;;
         --seed) need_value "$@"; seed=$2; shift 2 ;;
         --resume) resume=true; shift ;;
         --no-tensorboard) tensorboard=false; shift ;;
@@ -97,9 +101,9 @@ val_file=data/cleaned/val.jsonl
 suffix=""
 if [[ -n $extra ]]; then
     [[ $extra =~ ^[a-z0-9-]+$ ]] || die "invalid --extra-generator name"
-    train_file=data/cleaned/train_plus_${extra}.jsonl
-    val_file=data/cleaned/val_plus_${extra}.jsonl
-    suffix="-plus-${extra}"
+    train_file=data/cleaned/train_${mix}_${extra}.jsonl
+    val_file=data/cleaned/val_${mix}_${extra}.jsonl
+    suffix="-${mix}-${extra}"
 fi
 [[ $seed =~ ^[0-9]+$ ]] || die "--seed must be a non-negative integer"
 if [[ $seed != 42 ]]; then suffix="${suffix}-s${seed}"; fi

@@ -11,6 +11,10 @@ turned off ("Instant mode"), so only the final passage is produced.
 Run through scripts/generate_kimi.sbatch (GPU node, offline Hugging Face cache):
   python -m src.data.generate_kimi --pilot     # first train arXiv + Wikipedia title
   python -m src.data.generate_kimi             # everything not yet saved
+  python -m src.data.generate_kimi --samples 2 3 4   # extra passages per title
+
+Sample 1 is texts.jsonl. Sample k > 1 writes texts_s<k>.jsonl / failures_s<k>.jsonl and
+seeds each title with "<human_id>#s<k>", so every sample is a different passage.
 """
 import argparse
 import hashlib
@@ -31,6 +35,16 @@ MODEL_ID = "moonshotai/Kimi-K2.6"
 REVISION = "7eb5002f6aadc958aed6a9177b7ed26bb94011bb"
 SAMPLING = {"temperature": 0.8, "top_p": 0.95, "max_tokens": 1024}
 SEED = 42
+
+
+def sample_paths(k):
+    if k == 1:
+        return OUT_PATH, FAIL_PATH
+    return OUT_DIR / f"texts_s{k}.jsonl", OUT_DIR / f"failures_s{k}.jsonl"
+
+
+def seed_key(human_id, k):
+    return human_id if k == 1 else f"{human_id}#s{k}"
 
 
 def record_seed(seed, record_id):
@@ -85,18 +99,23 @@ def main():
     ap.add_argument("--max-model-len", type=int, default=2048)
     ap.add_argument("--gpu-memory-utilization", type=float, default=0.95)
     ap.add_argument("--max-num-seqs", type=int, default=32)
+    ap.add_argument("--samples", type=int, nargs="+", default=[1], help="Sample numbers to generate (1 = texts.jsonl)")
     args = ap.parse_args()
 
     rows = select_prompts()
     if args.pilot:
         rows = [next(r for r in rows if r["split"] == "train" and r["source"] == s) for s in ("arxiv", "wikipedia")]
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    done = load_done(OUT_PATH)
-    todo = ordered([r for r in rows if r["human_id"] not in done])
-    if args.limit:
-        todo = todo[:args.limit]
-    print(f"{len(done)} already saved, {len(todo)} to generate", flush=True)
-    if not todo:
+    jobs = []
+    for k in args.samples:
+        done = load_done(sample_paths(k)[0])
+        todo = ordered([r for r in rows if r["human_id"] not in done])
+        if args.limit:
+            todo = todo[:args.limit]
+        print(f"sample {k}: {len(done)} already saved, {len(todo)} to generate", flush=True)
+        if todo:
+            jobs.append((k, todo))
+    if not jobs:
         return
 
     from huggingface_hub import snapshot_download
@@ -111,36 +130,38 @@ def main():
               disable_custom_all_reduce=True)
     print(f"MODEL LOADED in {time.time() - started:,.0f}s", flush=True)
 
-    saved = failed = 0
-    for start in range(0, len(todo), args.batch):
-        batch = todo[start:start + args.batch]
-        messages = [[{"role": "user", "content": r["prompt"]}] for r in batch]
-        params = [SamplingParams(seed=record_seed(SEED, r["human_id"]), **SAMPLING) for r in batch]
-        t0 = time.time()
-        outputs = llm.chat(messages, params, use_tqdm=False, chat_template_kwargs={"thinking": False})
-        stamp = datetime.now(timezone.utc).isoformat()
-        with OUT_PATH.open("a") as ok_fh, FAIL_PATH.open("a") as fail_fh:
-            for r, out in zip(batch, outputs, strict=True):
-                comp = out.outputs[0]
-                text = comp.text.replace("<think></think>", "").strip()
-                reason = problem(text) or ("hit max_tokens" if comp.finish_reason == "length" else None)
-                if reason:
-                    failed += 1
-                    fail_fh.write(json.dumps({"human_id": r["human_id"], "reason": reason, "text": text[:300], "created": stamp},
-                                             ensure_ascii=False) + "\n")
-                    continue
-                saved += 1
-                rec = {k: r[k] for k in ("human_id", "title", "source", "split", "subject", "prompt")}
-                rec.update(text=text, generator="kimi", generator_role="seen", model_id=MODEL_ID, model_revision=REVISION,
-                           thinking=False, record_seed=record_seed(SEED, r["human_id"]), n_generated_tokens=len(comp.token_ids),
-                           generation=SAMPLING, created=stamp)
-                ok_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        done_n = start + len(batch)
-        print(f"PROGRESS | {done_n:,}/{len(todo):,} | saved {saved:,} | failed {failed:,} | batch {time.time() - t0:,.0f}s", flush=True)
-        if args.pilot:
-            for r, out in zip(batch, outputs):
-                print(f"\n===== {r['source']} | {r['title']}\n{out.outputs[0].text.strip()}\n", flush=True)
-    print(f"DONE | saved {saved:,} | failed {failed:,}", flush=True)
+    for k, todo in jobs:
+        out_path, fail_path = sample_paths(k)
+        saved = failed = 0
+        for start in range(0, len(todo), args.batch):
+            batch = todo[start:start + args.batch]
+            messages = [[{"role": "user", "content": r["prompt"]}] for r in batch]
+            params = [SamplingParams(seed=record_seed(SEED, seed_key(r["human_id"], k)), **SAMPLING) for r in batch]
+            t0 = time.time()
+            outputs = llm.chat(messages, params, use_tqdm=False, chat_template_kwargs={"thinking": False})
+            stamp = datetime.now(timezone.utc).isoformat()
+            with out_path.open("a") as ok_fh, fail_path.open("a") as fail_fh:
+                for r, out in zip(batch, outputs, strict=True):
+                    comp = out.outputs[0]
+                    text = comp.text.replace("<think></think>", "").strip()
+                    reason = problem(text) or ("hit max_tokens" if comp.finish_reason == "length" else None)
+                    if reason:
+                        failed += 1
+                        fail_fh.write(json.dumps({"human_id": r["human_id"], "sample": k, "reason": reason, "text": text[:300], "created": stamp},
+                                                 ensure_ascii=False) + "\n")
+                        continue
+                    saved += 1
+                    rec = {key: r[key] for key in ("human_id", "title", "source", "split", "subject", "prompt")}
+                    rec.update(text=text, generator="kimi", generator_role="seen", model_id=MODEL_ID, model_revision=REVISION,
+                               thinking=False, sample=k, record_seed=record_seed(SEED, seed_key(r["human_id"], k)), n_generated_tokens=len(comp.token_ids),
+                               generation=SAMPLING, created=stamp)
+                    ok_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            done_n = start + len(batch)
+            print(f"PROGRESS | sample {k} | {done_n:,}/{len(todo):,} | saved {saved:,} | failed {failed:,} | batch {time.time() - t0:,.0f}s", flush=True)
+            if args.pilot:
+                for r, out in zip(batch, outputs):
+                    print(f"\n===== {r['source']} | {r['title']}\n{out.outputs[0].text.strip()}\n", flush=True)
+        print(f"DONE | sample {k} | saved {saved:,} | failed {failed:,}", flush=True)
 
 
 if __name__ == "__main__":

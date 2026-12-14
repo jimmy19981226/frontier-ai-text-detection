@@ -6,6 +6,10 @@ train/val titles, marked as a seen generator.
 
   python -m src.data.build_extra_train gpt-oss   # weak-model control (run C)
   python -m src.data.build_extra_train kimi      # frontier generator (run B)
+  python -m src.data.build_extra_train kimi --only   # human + Kimi only (run D)
+
+With --only, the four original generators are dropped and the files are named
+{train,val}_only_<generator>.jsonl.
 """
 import argparse
 import collections
@@ -35,11 +39,14 @@ def read(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("generator", choices=sorted(SOURCES))
+    ap.add_argument("--only", action="store_true", help="Keep only human rows plus this generator")
     args = ap.parse_args()
 
     extra = [as_cleaned_row(r, args.generator) for r in read(SOURCES[args.generator])]
     for split in ("train", "val"):
         base = read(CLEANED / f"{split}.jsonl")
+        if args.only:
+            base = [r for r in base if r["label"] == 0]
         humans = {r["human_id"]: r for r in base if r["label"] == 0}
         added = []
         for r in extra:
@@ -53,7 +60,7 @@ def main():
             added.append(dict(r, generator_role="seen"))
         if len({r["human_id"] for r in added}) != len(added):
             raise ValueError(f"duplicate {args.generator} titles in {split}")
-        out = CLEANED / f"{split}_plus_{args.generator}.jsonl"
+        out = CLEANED / f"{split}_{'only' if args.only else 'plus'}_{args.generator}.jsonl"
         with out.open("w") as fh:
             for r in base + added:
                 fh.write(json.dumps(r, ensure_ascii=False) + "\n")
