@@ -2,7 +2,7 @@
 
 Fine-tuned Qwen3 detectors (1.7B to 32B, LoRA/DoRA) reach **near-perfect accuracy on the AI generators they were trained on, yet miss up to half of the text written by a frontier model (Claude Opus 5.5)**. This project builds a 54,000-passage benchmark, diagnoses why that happens, and shows that **training on a frontier-level generator (Kimi K2.6) instead of weaker open models raises Claude detection from 0.77 to 0.96 macro-F1** at the same data size.
 
-> Graduate deep-learning course project (CS 674). All experiments were run on an A100 Slurm cluster; every number below is recomputed from saved per-passage predictions, and the training-data experiments use three seeds each.
+> All experiments were run on an A100 Slurm cluster; every number below is recomputed from saved per-passage predictions, and the training-data experiments use three seeds each.
 
 ## Highlights
 
