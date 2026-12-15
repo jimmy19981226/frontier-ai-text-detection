@@ -13,9 +13,10 @@ Fine-tuned Qwen3 detectors (1.7B to 32B, LoRA/DoRA) reach **near-perfect accurac
 | Same recipe, **Kimi K2.6** as the only AI writer | 0.932 ± 0.022 | 0.996 | 86.5% |
 | **Kimi K2.6, 4 passages per title** (same size as baseline) | **0.961 ± 0.018** | **0.996** | **92.3%** |
 
-- **Bigger detectors generalize worse (single seed per size).** From 1.7B to 32B, accuracy on training generators stays at about 1.000, but Claude macro-F1 falls from 0.877 to 0.701 and AUROC from 0.989 to 0.913.
+- **Bigger detectors do not help.** With three seeds each, 1.7B, 8B, and 32B LoRA detectors are all near-perfect on their training generators, but Claude macro-F1 stays within seed noise (0.766, 0.811, 0.801), and 32B ranks Claude worse (AUROC 0.941 vs 0.975 at 1.7B).
 - **The training generator matters more than the amount of data.** At identical size, titles, and class ratio, swapping four weak generators for one frontier model lifts Claude F1 by 0.20, and every Kimi seed beats every baseline seed. No human false-positive rate rises above 0.3%.
 - **Much of the gap is a misplaced decision threshold.** A deployable cut-off chosen only from human validation text (1% false alarms, no Claude data) raises the baseline from 0.766 to 0.915; Kimi-trained detectors still lead at every cut-off.
+- **A loss-side fix is no substitute for better data.** Label smoothing (0.1) on the baseline data lowers Claude macro-F1 to 0.721 ± 0.062 and AUROC to 0.941 (every seed below every unsmoothed seed on AUROC), while Kimi data raises both.
 - **It is not a vocabulary shortcut.** Kimi uses as many stereotyped "AI words" as gpt-oss, and a word-count detector finds Kimi easier than Claude, yet Kimi training transfers to Claude far better.
 - **Single runs are unreliable.** The baseline's Claude F1 ranges from 0.62 to 0.88 across seeds while every seed is perfect on seen generators (underspecification), so all comparisons use three seeds.
 
@@ -25,7 +26,7 @@ Fine-tuned Qwen3 detectors (1.7B to 32B, LoRA/DoRA) reach **near-perfect accurac
 
 ![Claude macro-F1 by training setup and seed](docs/figures/fig_claude_f1_by_seed.png)
 
-**Detector size (seed 42).** Larger models fit the training generators equally well but transfer worse to Claude.
+**Detector size (three seeds for 1.7B, 8B, and 32B LoRA).** Larger models fit the training generators equally well, but Claude macro-F1 does not improve with size and 32B ranks Claude worse.
 
 ![Detector size comparison](docs/figures/fig_size_comparison.png)
 
@@ -52,7 +53,10 @@ Frontier training data: 8,983 titles × 4 samples from **Kimi K2.6** (1T-paramet
 
 - **Detector:** `Qwen3ForSequenceClassification` with BF16 LoRA (rank 8, alpha 16, `q_proj`/`v_proj`) plus a trainable score head; 1 epoch, AdamW, learning rate 2e-4 with linear decay, effective batch 16, 512 tokens, best checkpoint by validation macro-F1. DoRA is compared at 32B.
 - **Baseline:** Fast-DetectGPT with frozen Qwen3-1.7B (zero-shot); it fails on Claude (AUROC 0.25).
-- **Experiments:** a size comparison (1.7B, 8B, 14B, 32B), then six training-data setups × three seeds (18 runs): baseline, + gpt-oss, + Kimi, gpt-oss only, Kimi only, and Kimi only ×4.
+- **Experiments:**
+  - a size comparison: 1.7B, 8B, and 32B LoRA × three seeds; 14B LoRA and 32B DoRA × one seed
+  - six training-data setups × three seeds (18 runs): baseline, + gpt-oss, + Kimi, gpt-oss only, Kimi only, and Kimi only ×4
+  - a label-smoothing control: baseline data with smoothing 0.1 × three seeds
 - **Analysis:**
   - a threshold check (default, Claude-tuned upper bound, and a fair validation-only cut-off over 100 stratified splits)
   - embedding maps from a forward hook on the score layer
@@ -111,6 +115,6 @@ PyTorch · Hugging Face Transformers / PEFT (LoRA, DoRA) · vLLM (tensor-paralle
 
 ## Limitations
 
-- The size comparison uses one seed per size; the three-seed experiments show seed variance on Claude is large.
+- The size comparison has three seeds for 1.7B, 8B, and 32B LoRA but one seed for 14B and 32B DoRA; seed variance on Claude is large at every size.
 - The frontier training data comes from one model (Kimi K2.6), and the frontier test set from one model (Claude Opus 5.5).
 - The Claude-tuned threshold is an upper bound; the validation-only threshold is the deployable result.

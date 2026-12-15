@@ -1,4 +1,10 @@
-"""Generate frontier-model TRAINING passages with GPT via the Codex CLI.
+"""Generate frontier-model passages with GPT via the Codex CLI.
+
+Two modes:
+  default   GPT-6.2 Astra TRAINING passages on train/validation titles
+  --unseen  GPT-6.2 Sol held-out TEST passages on the same 1,000 test titles and
+            prompts as the Claude test (data/processed/claude_test_prompts.jsonl),
+            saved to data/generated/frontier/sol/
 
 Each prompt runs in a fresh `codex --no-daemon exec` session (read-only sandbox,
 ephemeral, low reasoning effort) started from a new empty temporary directory.
@@ -13,6 +19,8 @@ use the same titles.
 Usage:
   python src/data/generate_gpt.py --pilot      # first train arXiv + Wikipedia row
   python src/data/generate_gpt.py --workers 2  # everything not yet saved
+  python src/data/generate_gpt.py --unseen --pilot     # Sol: first arXiv + Wikipedia test row
+  python src/data/generate_gpt.py --unseen --workers 4 # Sol: all test titles not yet saved
 """
 import argparse
 import json
@@ -32,6 +40,9 @@ OUT_DIR = ROOT / "data/generated/frontier/gpt"
 OUT_PATH = OUT_DIR / "texts.jsonl"
 FAIL_PATH = OUT_DIR / "failures.jsonl"
 MODEL_ID = "gpt-6.2-astra"
+UNSEEN_PROMPTS_PATH = ROOT / "data/processed/claude_test_prompts.jsonl"
+UNSEEN_OUT_DIR = ROOT / "data/generated/frontier/sol"
+UNSEEN_MODEL_ID = "gpt-6.2-sol"
 EFFORT = "low"
 COUNTS = {("train", "arxiv"): 1000, ("train", "wikipedia"): 1000,
           ("val", "arxiv"): 125, ("val", "wikipedia"): 125}
@@ -86,11 +97,11 @@ def problem(text):
     return None
 
 
-def generate(row, timeout):
+def generate(row, timeout, model_id=MODEL_ID):
     with tempfile.TemporaryDirectory(prefix="gpt_gen_") as workdir:
         out_file = Path(workdir) / "last_message.txt"
         cmd = ["codex", "--no-daemon", "exec", "--ephemeral", "--skip-git-repo-check",
-               "-s", "read-only", "-m", MODEL_ID, "-c", f'model_reasoning_effort="{EFFORT}"',
+               "-s", "read-only", "-m", model_id, "-c", f'model_reasoning_effort="{EFFORT}"',
                "-o", str(out_file), "-"]
         p = subprocess.run(cmd, input=row["prompt"], capture_output=True, text=True,
                            cwd=workdir, timeout=timeout)
@@ -102,23 +113,36 @@ def generate(row, timeout):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pilot", action="store_true", help="First train arXiv row and first train Wikipedia row")
+    ap.add_argument("--unseen", action="store_true",
+                    help="GPT-6.2 Sol on the Claude test titles (held-out test set) instead of Astra training data")
+    ap.add_argument("--pilot", action="store_true", help="First arXiv row and first Wikipedia row")
     ap.add_argument("--ids", nargs="+", help="Only generate these human_ids")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--retries", type=int, default=2)
     ap.add_argument("--timeout", type=int, default=600)
     args = ap.parse_args()
 
-    rows = select_prompts()
-    print(f"{len(rows)} selected titles in {PROMPTS_PATH.relative_to(ROOT)}", flush=True)
+    if args.unseen:
+        model_id, out_dir, generator, role = UNSEEN_MODEL_ID, UNSEEN_OUT_DIR, "sol", "unseen"
+        rows = [json.loads(l) for l in UNSEEN_PROMPTS_PATH.open() if l.strip()]
+        counts = {}
+        for r in rows:
+            counts[(r["split"], r["source"])] = counts.get((r["split"], r["source"]), 0) + 1
+        prompts_path = UNSEEN_PROMPTS_PATH
+    else:
+        model_id, out_dir, generator, role = MODEL_ID, OUT_DIR, "gpt", "seen"
+        rows, counts, prompts_path = select_prompts(), COUNTS, PROMPTS_PATH
+    out_path, fail_path = out_dir / "texts.jsonl", out_dir / "failures.jsonl"
+    print(f"{model_id}: {len(rows)} titles in {prompts_path.relative_to(ROOT)}", flush=True)
     if args.pilot:
-        rows = [next(r for r in rows if r["split"] == "train" and r["source"] == s)
+        first_split = rows[0]["split"]
+        rows = [next(r for r in rows if r["split"] == first_split and r["source"] == s)
                 for s in ("arxiv", "wikipedia")]
     if args.ids:
         rows = [r for r in rows if r["human_id"] in set(args.ids)]
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    done = load_done(OUT_PATH)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    done = load_done(out_path)
     todo = [r for r in rows if r["human_id"] not in done]
     # Interleave the four (split, source) groups in proportion to their size so
     # the saved data stays balanced whenever a run is paused by usage limits.
@@ -126,7 +150,7 @@ def main():
     for r in rows:
         key = (r["split"], r["source"])
         seen[key] = seen.get(key, 0) + 1
-        position[r["human_id"]] = seen[key] / COUNTS[key]
+        position[r["human_id"]] = seen[key] / counts[key]
     todo.sort(key=lambda r: position[r["human_id"]])
     print(f"{len(done)} already saved, {len(todo)} to generate", flush=True)
 
@@ -137,7 +161,7 @@ def main():
         last = None
         for _ in range(args.retries + 1):
             try:
-                text = generate(row, args.timeout)
+                text = generate(row, args.timeout, model_id)
             except Exception as e:  # noqa: BLE001
                 last = str(e)
                 continue
@@ -154,7 +178,7 @@ def main():
             stamp = datetime.now(timezone.utc).isoformat()
             if error:
                 failures.append(f"{row['human_id']}: {error}")
-                with lock, FAIL_PATH.open("a") as fh:
+                with lock, fail_path.open("a") as fh:
                     fh.write(json.dumps({"human_id": row["human_id"], "reason": error, "created": stamp},
                                         ensure_ascii=False) + "\n")
                 print(f"[{i}/{len(todo)}] FAIL {row['human_id']}: {error[:300]}", flush=True)
@@ -162,9 +186,9 @@ def main():
                     print("Possible usage limit reached; stop and resume later.", flush=True)
                 continue
             rec = {k: row[k] for k in ("human_id", "title", "source", "split", "prompt")}
-            rec.update(text=text, generator="gpt", generator_role="seen", model_id=MODEL_ID,
+            rec.update(text=text, generator=generator, generator_role=role, model_id=model_id,
                        reasoning_effort=EFFORT, created=stamp)
-            with lock, OUT_PATH.open("a") as fh:
+            with lock, out_path.open("a") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
             print(f"[{i}/{len(todo)}] ok {row['human_id']} ({len(text.split())} words)", flush=True)
 
