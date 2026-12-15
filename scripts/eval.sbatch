@@ -14,7 +14,8 @@ set -euo pipefail
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 
-run_dir=${1:?usage: eval.sbatch RUN_DIR}
+run_dir=${1:?usage: eval.sbatch RUN_DIR [UNSEEN_TEST.jsonl ...]}
+shift
 python_bin="${EVAL_PYTHON:-${HOME}/.conda/envs/cs674-gen/bin/python}"
 echo "Job: ${SLURM_JOB_ID} | node: ${SLURMD_NODENAME:-unknown} | started: $(date '+%F %T')"
 echo "Commit: $(git rev-parse --short HEAD 2>/dev/null || echo unknown) | checkpoint: ${run_dir}/best"
@@ -27,6 +28,14 @@ evaluations=(
     "test_unseen data/cleaned/test_unseen_claude.jsonl"
     "test_unseen data/cleaned/test_unseen_claude_length_matched.jsonl"
 )
+for extra in data/cleaned/test_unseen_sol.jsonl data/cleaned/test_unseen_sol_length_matched.jsonl; do
+    [[ -f $extra ]] && evaluations+=("test_unseen $extra")
+done
+# Optional: score only the given unseen-test files (e.g. a newly added generator).
+if [[ $# -gt 0 ]]; then
+    evaluations=()
+    for data in "$@"; do evaluations+=("test_unseen $data"); done
+fi
 failed=0
 for item in "${evaluations[@]}"; do
     read -r split data <<<"$item"

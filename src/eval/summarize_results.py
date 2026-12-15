@@ -15,7 +15,8 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-TESTS = ("test_seen", "test_unseen", "test_unseen_claude", "test_unseen_claude_length_matched",
+TESTS = ("test_seen", "test_unseen", "test_unseen_claude", "test_unseen_claude_length_matched", "test_unseen_sol",
+         "test_unseen_sol_length_matched",
          "test_unseen_gpt_oss_length_matched")
 FIELDS = ("run", "size", "adapter", "train_data", "seed", "label_smoothing", "test_set", "n_human", "n_ai",
           "macro_f1", "auroc", "ai_recall", "human_fpr")

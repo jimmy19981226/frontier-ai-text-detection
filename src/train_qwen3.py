@@ -19,7 +19,7 @@ from transformers.trainer_utils import get_last_checkpoint
 from src.models.qwen3 import MODELS, load_qwen3
 
 
-UNSEEN_GENERATORS = ("gpt-oss", "claude")
+UNSEEN_GENERATORS = ("gpt-oss", "claude", "sol")
 # Experiment 2 adds one extra training generator (rows marked generator_role "seen").
 SEEN_GENERATORS = ("llama", "gemma", "olmo", "phi", "gpt-oss", "kimi", "kimi-s2", "kimi-s3", "kimi-s4", "gpt")
 ADAPTER_NAMES = {"lora": "LoRA", "dora": "DoRA"}
