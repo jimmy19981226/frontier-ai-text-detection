@@ -70,7 +70,6 @@ src/
              extract_embeddings.py, plot_embeddings.py
 scripts/     Slurm submit wrappers and batch files (training, evaluation, generation, embeddings)
 docs/        PIPELINE.md (step-by-step reproduction guide) and README figures
-CS674_Pipeline_Notes.docx   full experiment log: datasets, settings, every run and job ID
 CS 674 Time Log.xlsx        hours log by category (research, preparation, deep learning)
 ```
 
