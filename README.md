@@ -68,9 +68,13 @@ src/
   train_qwen3.py          LoRA/DoRA training (Hugging Face Trainer, seeds, TensorBoard)
   eval/      eval_qwen3.py, eval_fast_detectgpt.py, threshold_check.py,
              extract_embeddings.py, plot_embeddings.py
+  eval/summarize_results.py   collects every run's test metrics into results/
 scripts/     Slurm submit wrappers and batch files (training, evaluation, generation, embeddings)
-docs/        PIPELINE.md (step-by-step reproduction guide) and README figures
-CS 674 Time Log.xlsx        hours log by category (research, preparation, deep learning)
+results/     detector_metrics.csv: macro-F1, AUROC, AI recall, and human false-positive rate
+             for every trained run on every test set
+data/        human source passages and the fixed title split (AI-generated text is not committed)
+docs/        PIPELINE.md (step-by-step reproduction guide), README figures, time-log.xlsx (hours by category)
+requirements.txt            package versions used for the reported runs
 ```
 
 ## Reproduce
@@ -78,6 +82,7 @@ CS 674 Time Log.xlsx        hours log by category (research, preparation, deep l
 The full step-by-step guide is in [docs/PIPELINE.md](docs/PIPELINE.md). In short:
 
 ```bash
+python -m pip install -r requirements.txt                     # Python 3.11, BF16-capable GPU
 python src/data/make_split.py                                  # 8k/1k/1k title split
 bash scripts/submit_generation.sh phi                          # generate AI counterparts (per model)
 python -m src.data.build_extra_train kimi4 --only             # human + Kimi x4 training data
@@ -85,9 +90,11 @@ bash scripts/submit_training.sh 1.7B --only-generator kimi4 --seed 42
 bash scripts/submit_eval.sh checkpoints/qwen3-1.7b-lora-e1-only-kimi4 --after <train-job-id>
 python -m src.eval.threshold_check                             # cut-off analysis
 sbatch scripts/embed.sbatch qwen3-1.7b-lora-e1-only-kimi4      # embedding maps
+python -m src.eval.summarize_results                           # results/detector_metrics.csv
 ```
 
-Datasets, checkpoints, and logs are not committed because of size.
+Generated datasets, checkpoints, and logs are not committed because of size; per-run metrics are in
+[results/detector_metrics.csv](results/detector_metrics.csv).
 
 ## Data sources and licenses
 

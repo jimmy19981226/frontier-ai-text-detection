@@ -12,3 +12,16 @@ HANDOFF.md
 # Course documents kept local
 CS674_Pipeline_Notes.docx
 CS 674 Final Project Proposal.pdf
+
+# Empty-folder placeholders (folders are created by the scripts)
+.gitkeep
+
+# Local data and outputs (large or generated; see README for sources)
+data/generated/
+data/cleaned/
+data/processed/claude_test_prompts.jsonl
+data/processed/gpt_astra_prompts.jsonl
+data/processed/kimi_prompts.jsonl
+report/
+results/figures/
+results/metrics/
