@@ -1,6 +1,6 @@
 # To Catch a Frontier Model, Train on One: Detecting Claude-Written Text
 
-Fine-tuned Qwen3 detectors (1.7B to 32B, LoRA/DoRA) reach **near-perfect accuracy on the AI generators they were trained on, yet miss roughly half of the text written by a frontier model (Claude Opus 5.5)**. This project builds a 54,000-passage benchmark, diagnoses why that happens, and shows that **training on a frontier-level generator (Kimi K2.6) instead of weaker open models raises Claude detection from 0.77 to 0.96 macro-F1** at the same data size.
+Fine-tuned Qwen3 detectors (1.7B to 32B, LoRA/DoRA) reach **near-perfect accuracy on the AI generators they were trained on, yet miss roughly half of the text written by a frontier model (Claude Opus 5.5)**. This project builds a 54,000-passage benchmark, diagnoses why that happens, and shows that **training on a frontier-level generator (Kimi K2.6) instead of weaker open models raises Claude detection from 0.77 to 0.96 macro-F1** at the same data size. The gain repeats on a second, harder frontier model from another company (GPT-6.2 Sol): Kimi-trained detectors rank Sol text far better (AUROC 0.96 vs 0.82).
 
 > All experiments were run on an A100 Slurm cluster; every number below is recomputed from saved per-passage predictions, and the training-data experiments use three seeds each.
 
@@ -18,6 +18,7 @@ Fine-tuned Qwen3 detectors (1.7B to 32B, LoRA/DoRA) reach **near-perfect accurac
 - **Much of the gap is a misplaced decision threshold.** A deployable cut-off chosen only from human validation text (1% false alarms, no Claude data) raises the baseline from 0.766 to 0.915; Kimi-trained detectors still lead at every cut-off.
 - **A loss-side fix is no substitute for better data.** Label smoothing (0.1) on the baseline data lowers Claude macro-F1 to 0.721 ± 0.062 and AUROC to 0.941 (every seed below every unsmoothed seed on AUROC), while Kimi data raises both.
 - **It is not a vocabulary shortcut.** Kimi uses as many stereotyped "AI words" as gpt-oss, and a word-count detector finds Kimi easier than Claude, yet Kimi training transfers to Claude far better.
+- **The gain holds for a second frontier model.** GPT-6.2 Sol uses fewer stereotyped AI words than the human writers, so every detector misses most of it at the default threshold (Kimi ×4: 28.7% recall, baseline: 9.8%). Kimi-trained detectors still rank Sol far better (AUROC 0.961 vs 0.822; every Kimi seed above every baseline seed), and with the validation-only cut-off they reach 0.83 macro-F1 versus 0.58. Larger detectors do worse (32B AUROC 0.775).
 - **Single runs are unreliable.** The baseline's Claude F1 ranges from 0.62 to 0.88 across seeds while every seed is perfect on seen generators (underspecification), so all comparisons use three seeds.
 
 ## Results
@@ -45,7 +46,8 @@ Human text is half arXiv abstracts (pre-2020) and half Wikipedia introductions. 
 | Seen test | 1,000 | 3,998 | same four |
 | Unseen generator test | 1,000 | 1,000 | gpt-oss-120b |
 | Unseen frontier test | 999 | 999 | Claude Opus 5.5 |
-| Length-matched subsets | 324 + 138 pairs | | gpt-oss, Claude |
+| Second unseen frontier test | 999 (same as Claude) | 999 | GPT-6.2 Sol, same titles as the Claude test |
+| Length-matched subsets | 324 + 138 + 471 pairs | | gpt-oss, Claude, Sol |
 
 Frontier training data: 8,983 titles × 4 samples from **Kimi K2.6** (1T-parameter MoE, INT4), served with vLLM on an 8 × A100 node.
 
@@ -116,5 +118,6 @@ PyTorch · Hugging Face Transformers / PEFT (LoRA, DoRA) · vLLM (tensor-paralle
 ## Limitations
 
 - The size comparison has three seeds for 1.7B, 8B, and 32B LoRA but one seed for 14B and 32B DoRA; seed variance on Claude is large at every size.
-- The frontier training data comes from one model (Kimi K2.6), and the frontier test set from one model (Claude Opus 5.5).
+- The frontier training data comes from one model (Kimi K2.6); the frontier test sets come from two (Claude Opus 5.5 and GPT-6.2 Sol).
+- Frontier-model text (Claude, GPT-6.2) was used only for evaluation and is not redistributed.
 - The Claude-tuned threshold is an upper bound; the validation-only threshold is the deployable result.
