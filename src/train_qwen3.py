@@ -1,4 +1,5 @@
 """Train from cleaned JSONL using python -m src.train_qwen3 --help."""
+from functools import partial
 import argparse
 import hashlib
 import json
@@ -82,10 +83,11 @@ def tokenize(passages, labels, tokenizer, max_length):
     return rows
 
 
-def classification_loss(outputs, labels, num_items_in_batch=None):
+def classification_loss(outputs, labels, num_items_in_batch=None, label_smoothing=0.0):
     # Normalize across the whole accumulated batch, including a short last batch.
     count = labels.numel() if num_items_in_batch is None else num_items_in_batch
-    return torch.nn.functional.cross_entropy(outputs.logits.float(), labels, reduction="sum") / count
+    return torch.nn.functional.cross_entropy(outputs.logits.float(), labels, reduction="sum",
+                                             label_smoothing=label_smoothing) / count
 
 
 def metrics(prediction):
@@ -156,6 +158,8 @@ def main():
     parser.add_argument("--log-steps", type=int, default=10)
     parser.add_argument("--tensorboard", action="store_true", help="Record live metrics for TensorBoard")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--label-smoothing", type=float, default=0.0,
+                        help="Cross-entropy label smoothing in [0, 1); 0.1 trains toward 95%% instead of 100%% confidence")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--profile-steps", type=int, default=0,
                         help="Run only N optimizer steps to measure peak GPU memory and speed; "
@@ -165,6 +169,8 @@ def main():
         parser.error("--tensorboard requires TensorBoard. Run python -m pip install tensorboard on the login node.")
     if args.profile_steps < 0 or (args.profile_steps and args.resume):
         parser.error("--profile-steps must be positive and cannot be combined with --resume")
+    if not 0 <= args.label_smoothing < 1:
+        parser.error("--label-smoothing must be in [0, 1)")
     if min(args.epochs, args.batch_size, args.accumulation, args.max_length, args.log_steps, args.lr) <= 0:
         parser.error("training sizes, intervals, and learning rate must be positive")
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
@@ -202,6 +208,7 @@ def main():
     saved = json.loads(manifest.read_text()) if args.resume else None
     if saved is not None:
         saved.setdefault("adapter", "lora")  # runs saved before --adapter existed used LoRA
+        saved.setdefault("label_smoothing", 0.0)  # runs saved before --label-smoothing existed
     if args.resume and settings != saved:
         parser.error("data or training settings changed since checkpoint")
 
@@ -229,7 +236,7 @@ def main():
                       train_dataset=tokenize(train, y_train, tokenizer, args.max_length),
                       eval_dataset=tokenize(val, y_val, tokenizer, args.max_length),
                       data_collator=DataCollatorWithPadding(tokenizer), compute_metrics=metrics,
-                      compute_loss_func=classification_loss,
+                      compute_loss_func=partial(classification_loss, label_smoothing=args.label_smoothing),
                       callbacks=[Progress()])
     trainer.remove_callback(PrinterCallback)
     torch.cuda.reset_peak_memory_stats()

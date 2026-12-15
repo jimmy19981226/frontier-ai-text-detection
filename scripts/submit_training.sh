@@ -22,6 +22,8 @@ Options:
                      Train on human + NAME only: data/cleaned/{train,val}_only_NAME.jsonl
                      (build_extra_train NAME --only); output gets -only-NAME
   --seed N           Training seed (default: 42); other seeds add -sN to the output name
+  --label-smoothing X
+                     Cross-entropy label smoothing, e.g. 0.1 (default: 0); output gets -lsX, e.g. -ls0.1
   --resume           Continue an interrupted run in the same output directory
   --no-tensorboard   Do not record TensorBoard curves (recorded by default in
                      <output>/tensorboard; view with tensorboard --logdir checkpoints)
@@ -70,6 +72,7 @@ wall_time=""
 train_args=()
 extra=""
 seed=42
+smoothing=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --adapter) need_value "$@"; adapter=$2; shift 2 ;;
@@ -79,6 +82,7 @@ while [[ $# -gt 0 ]]; do
         --extra-generator) need_value "$@"; extra=$2; mix=plus; shift 2 ;;
         --only-generator) need_value "$@"; extra=$2; mix=only; shift 2 ;;
         --seed) need_value "$@"; seed=$2; shift 2 ;;
+        --label-smoothing) need_value "$@"; smoothing=$2; shift 2 ;;
         --resume) resume=true; shift ;;
         --no-tensorboard) tensorboard=false; shift ;;
         --mem) need_value "$@"; memory=$2; shift 2 ;;
@@ -106,6 +110,9 @@ if [[ -n $extra ]]; then
     suffix="-${mix}-${extra}"
 fi
 [[ $seed =~ ^[0-9]+$ ]] || die "--seed must be a non-negative integer"
+[[ $smoothing =~ ^(0|0?\.[0-9]+)$ ]] || die "--label-smoothing must be a number in [0, 1), e.g. 0.1"
+[[ $smoothing == .* ]] && smoothing="0$smoothing"
+if [[ $smoothing =~ [1-9] ]]; then suffix="${suffix}-ls${smoothing}"; fi
 if [[ $seed != 42 ]]; then suffix="${suffix}-s${seed}"; fi
 if [[ $profile -gt 0 ]]; then
     mode=profile
@@ -131,6 +138,7 @@ fi
 for f in "$train_file" "$val_file"; do [[ -f "$project_root/$f" ]] || die "$f not found"; done
 python_args=(--train "$train_file" --val "$val_file" --out "$out"
              --size "$size" --adapter "$adapter" --epochs "$epochs" --seed "$seed")
+if [[ $smoothing =~ [1-9] ]]; then python_args+=(--label-smoothing "$smoothing"); fi
 if [[ $profile -gt 0 ]]; then python_args+=(--profile-steps "$profile"); fi
 if $resume; then python_args+=(--resume); fi
 if $tensorboard && [[ $profile -eq 0 ]]; then python_args+=(--tensorboard); fi
